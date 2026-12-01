@@ -25,6 +25,15 @@ SIZE_TO_RANGE = {"1-10": "1,10", "11-50": "11,50", "51-200": "51,200", "201-500"
 APOLLO_SENIORITIES = {"owner", "founder", "c_suite", "partner", "vp", "head", "director", "manager", "senior", "entry", "intern"}
 
 
+def apollo_location(country: str) -> str:
+    """ICPs store ISO 3166-1 alpha-2 codes; Apollo's location filters match place names ("united states"), so a bare
+    "US" would not filter by country. Unknown codes pass through unchanged."""
+    from app.services.scoring import COUNTRY_NAMES
+
+    names = COUNTRY_NAMES.get(country.strip().upper())
+    return names[0] if names else country
+
+
 def map_email_status(status: str | None, email: str | None) -> str:
     if not email:
         return "unavailable"
@@ -75,7 +84,7 @@ class ApolloProvider(LeadProvider):
         params: list[tuple[str, str | int]] = [("per_page", min(100, max(10, filters.max_contacts * 2))), ("page", 1)]
         params += [("person_titles[]", t) for t in filters.job_titles]
         params += [("person_seniorities[]", s) for s in filters.seniorities if s in APOLLO_SENIORITIES]
-        params += [("organization_locations[]", c) for c in filters.countries]
+        params += [("organization_locations[]", apollo_location(c)) for c in filters.countries]
         params += [("organization_num_employees_ranges[]", SIZE_TO_RANGE[s]) for s in filters.company_sizes if s in SIZE_TO_RANGE]
         kw = " ".join(filters.keywords + filters.industries).strip()
         if kw:

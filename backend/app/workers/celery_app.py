@@ -17,6 +17,7 @@ celery_app.conf.update(
     beat_schedule={
         "dispatch-due-emails": {"task": "app.workers.tasks.dispatch_due_emails", "schedule": 60.0},
         "poll-inboxes": {"task": "app.workers.tasks.poll_inboxes", "schedule": 120.0},
+        "refresh-sending-domains": {"task": "app.workers.tasks.refresh_sending_domains", "schedule": 600.0},
         "reconcile-stuck-jobs": {"task": "app.workers.tasks.reconcile_stuck", "schedule": 600.0},
     },
 )

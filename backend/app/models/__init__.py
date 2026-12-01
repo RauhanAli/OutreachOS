@@ -19,6 +19,7 @@ from app.models.identity import (
 )
 from app.models.inbox import Conversation, Reply
 from app.models.leads import Company, CompanyResearch, Contact, DiscoveryRun, LeadScore
+from app.models.sending import SendingDomain
 from app.models.system import (
     AgentRun,
     AuditLog,
@@ -34,6 +35,6 @@ __all__ = [
     "ICP", "AgentRun", "AuditLog", "BusinessProfile", "Campaign", "Company", "CompanyResearch", "Contact",
     "Conversation", "DiscoveryRun", "EmailEvent", "EmailMessage", "Enrollment", "Integration", "Invitation",
     "Invoice", "Job", "LeadScore", "Membership", "Note", "Opportunity", "Organization", "PasswordResetToken",
-    "RefreshToken", "Reply", "SequenceStep", "Subscription", "SuppressionEntry", "Task", "UsageRecord", "User",
+    "RefreshToken", "Reply", "SendingDomain", "SequenceStep", "Subscription", "SuppressionEntry", "Task", "UsageRecord", "User",
     "WebhookEvent", "Workspace",
 ]

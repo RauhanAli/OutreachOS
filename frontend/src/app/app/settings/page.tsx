@@ -7,6 +7,7 @@ import { Suspense, useState } from "react";
 import { toast } from "sonner";
 
 import { ErrorState, Field, LoadingRows, NativeSelect, PageHeader, StatusBadge } from "@/components/app/common";
+import { SendingDomainsCard } from "@/components/app/sending-domains";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
@@ -65,6 +66,7 @@ function WorkspaceTab() {
           <Field label="Default timezone"><Input value={f.timezone} onChange={set("timezone")} placeholder="America/New_York" disabled={ro} /></Field>
         </CardContent>
       </Card>
+      <SendingDomainsCard />
       <Card>
         <CardHeader>
           <CardTitle>Sender identity & compliance</CardTitle>
@@ -72,7 +74,7 @@ function WorkspaceTab() {
         </CardHeader>
         <CardContent className="grid gap-4 sm:grid-cols-2">
           <Field label="Sender name"><Input value={f.sender_name} onChange={set("sender_name")} disabled={ro} /></Field>
-          <Field label="Sender email" hint="Must be on a domain verified with your email provider."><Input type="email" value={f.sender_email} onChange={set("sender_email")} disabled={ro} /></Field>
+          <Field label="Sender email" hint="Must be on one of this workspace's sending domains (above)."><Input type="email" value={f.sender_email} onChange={set("sender_email")} disabled={ro} /></Field>
           <Field label="Reply-to (optional)"><Input type="email" value={f.reply_to} onChange={set("reply_to")} disabled={ro} /></Field>
           <Field label="Company legal name"><Input value={f.company_legal_name} onChange={set("company_legal_name")} disabled={ro} /></Field>
           <div className="sm:col-span-2"><Field label="Postal address"><Textarea rows={2} value={f.postal_address} onChange={set("postal_address")} disabled={ro} /></Field></div>

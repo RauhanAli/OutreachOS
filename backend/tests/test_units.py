@@ -212,12 +212,16 @@ def test_apollo_search_and_enrich():
                               "estimated_num_employees": 140, "country": "United States"}},
             {"id": "p2", "name": "Low Conf", "email": "x@y.com", "match_confidence": "low"},
         ]}))
-    res = ApolloProvider("key").search(SearchFilters(job_titles=["VP Operations"], company_sizes=["51-200"], max_contacts=5))
+    res = ApolloProvider("key").search(SearchFilters(job_titles=["VP Operations"], company_sizes=["51-200"],
+                                                     countries=["US", "DE"], max_contacts=5))
     assert len(res.contacts) == 1 and res.credits_used == 2
     c = res.contacts[0]
     assert c.email_status == "verified" and c.company.domain == "shipco.com" and "employee_count" in c.company.fields
     sent = respx.calls[0].request
     assert sent.headers["x-api-key"] == "key" and "organization_num_employees_ranges%5B%5D=51%2C200" in str(sent.url)
+    # ICP country codes are sent as the place names Apollo's location filter matches.
+    locations = sent.url.params.get_list("organization_locations[]")
+    assert locations == ["united states", "germany"]
 
 
 @respx.mock
@@ -246,3 +250,16 @@ def test_client_ip_ignores_spoofed_forwarded_for(monkeypatch):
     monkeypatch.setattr(deps.settings, "trusted_proxy_count", 2)
     assert deps.client_ip(req("6.6.6.6, 203.0.113.7, 198.51.100.1")) == "203.0.113.7"
     assert deps.client_ip(req("")) == "10.0.0.9"
+
+
+def test_agent_cost_counts_cache_reads_and_writes_at_served_model_rates():
+    from types import SimpleNamespace
+
+    from app.agents.llm import _cost
+
+    usage = SimpleNamespace(input_tokens=1000, output_tokens=200, cache_read_input_tokens=5000,
+                            cache_creation_input_tokens=4000)
+    # Opus 5.5: $4 in, $20 out, $0.20 cache read, cache write 1.25 x $4.
+    assert _cost("claude-opus-5-5", usage) == pytest.approx((1000 * 4 + 200 * 20 + 5000 * 0.2 + 4000 * 5) / 1e6)
+    # A request served by a different model (e.g. via the refusal fallback) is priced at that model's rates.
+    assert _cost("claude-sonnet-5-5", usage) == pytest.approx((1000 * 2 + 200 * 10 + 5000 * 0.1 + 4000 * 2.5) / 1e6)

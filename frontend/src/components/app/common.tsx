@@ -176,6 +176,7 @@ const STATUS_TONE: Record<string, string> = {
   replied: "sky", meeting: "emerald", opportunity: "emerald", meeting_scheduled: "emerald", proposal: "sky",
   failed: "red", rejected: "red", bounced: "red", complained: "red", disqualified: "red", lost: "red", error: "red",
   not_interested: "red", unsubscribe: "red", unsubscribed: "red", stopped: "zinc", cancelled: "zinc", sending: "sky",
+  verified: "emerald", pending: "amber", suspended: "red",
 };
 const TONE_CLS: Record<string, string> = {
   emerald: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",

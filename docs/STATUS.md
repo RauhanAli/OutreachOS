@@ -23,7 +23,7 @@ Checks along the way:
 
 | Suite | Count | Command |
 |---|---|---|
-| Backend (pytest; unit, API and tenant isolation, against real Postgres and Redis) | 54 | `cd backend && pytest` |
+| Backend (pytest; unit, API and tenant isolation, against real Postgres and Redis) | 106 | `cd backend && pytest` |
 | Frontend unit and component (Vitest) | 30 | `cd frontend && npm test` |
 | Frontend end to end (Playwright, Chrome; full stack must be running) | 6 | `cd frontend && npm run test:e2e` |
 | Agent evals | 23 cases | `cd backend && python -m evals.run` |
@@ -39,6 +39,9 @@ each against a sandbox account before relying on it:
 - **Apollo.io** people search and field mapping
 - **Resend** sending and Svix-signed webhooks
 - **Amazon SES** raw send and SNS-signed webhooks
+- **Sending-domain verification** (Resend Domains API, SES v2 identities): registration, DNS verification,
+  refresh, removal, and a cross-tenant send attempt on the live stack. See AUDIT.md → Phase 1 progress for the
+  exact checks. **B3 is not production-ready until these pass.**
 - **IMAP** polling (Gmail and Microsoft 365)
 - **Stripe** Checkout, customer portal and webhooks
 - **Brave and Tavily** search
@@ -58,6 +61,14 @@ each against a sandbox account before relying on it:
 
 ## Known limitations
 
+See also [AUDIT.md](AUDIT.md) for open production blockers (notably: no integration has been run against a live provider,
+including sending-domain verification).
+
+- **Sending domains are per workspace** and must be verified with the active email provider before any send;
+  the From address must be on one of them (checked server-side immediately before every send). All workspaces
+  still share one provider account and its reputation; see AUDIT.md → "Shared provider account".
+- **Domain suspension is operator-only** (`python -m app.cli domains suspend`). There is no automatic pause on
+  bounce or complaint rates yet.
 - **Single sending identity per campaign.** No mailbox rotation, warm-up or inbox placement testing.
 - **No open or click tracking**, by design (privacy and deliverability). Analytics cover sent, delivered,
   bounced, replied, positive replies, meetings and pipeline value.

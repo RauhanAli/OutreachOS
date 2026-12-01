@@ -11,7 +11,17 @@ from app.core.db import SessionLocal
 from app.core.errors import AppError
 from app.core.logging import log
 from app.core.security import decrypt_secret
-from app.models import BusinessProfile, Campaign, Contact, EmailMessage, Integration, Job, Reply, Workspace
+from app.models import (
+    BusinessProfile,
+    Campaign,
+    Contact,
+    EmailMessage,
+    Enrollment,
+    Integration,
+    Job,
+    Reply,
+    Workspace,
+)
 from app.services.jobs import run_job
 from app.workers.celery_app import celery_app
 
@@ -128,7 +138,7 @@ def process_reply(reply_id: str) -> None:
 
 @celery_app.task(name="app.workers.tasks.poll_inboxes")
 def poll_inboxes() -> dict:
-    from app.integrations.inbox.imap import InboxError, fetch_new
+    from app.integrations.inbox.imap import InboxError, current_max_uid, fetch_new
     from app.services.inbox import ingest
 
     polled, new = 0, 0
@@ -137,9 +147,15 @@ def poll_inboxes() -> dict:
         for integ in integrations:
             secrets = json.loads(decrypt_secret(integ.secret_encrypted) or "{}") if integ.secret_encrypted else {}
             cfg = integ.config or {}
+            server = (cfg.get("host", ""), int(cfg.get("port", 993)), cfg.get("username", ""), secrets.get("password", ""))
             try:
-                emails, max_uid = fetch_new(cfg.get("host", ""), int(cfg.get("port", 993)), cfg.get("username", ""),
-                                            secrets.get("password", ""), int((integ.cursor or {}).get("last_uid", 0)))
+                if "last_uid" not in (integ.cursor or {}):
+                    # No cursor yet: start from the newest message instead of importing the whole mailbox history.
+                    integ.cursor = {**(integ.cursor or {}), "last_uid": current_max_uid(*server)}
+                    integ.status, integ.last_error, integ.last_checked_at = "ok", None, datetime.now(UTC)
+                    db.commit()
+                    continue
+                emails, max_uid = fetch_new(*server, int(integ.cursor["last_uid"]))
                 integ.status, integ.last_error = "ok", None
             except InboxError as exc:
                 integ.status, integ.last_error = "error", str(exc)
@@ -169,14 +185,34 @@ def reconcile_stuck() -> dict:
         stuck = db.scalars(select(EmailMessage).where(EmailMessage.status == "sending",
                                                       EmailMessage.updated_at < now - timedelta(minutes=30))).all()
         for m in stuck:
-            # Retrying is safe for Resend (idempotency key); for other transports we flag for a human.
-            if m.transport in (None, "resend", "dev_sink") and m.attempts < 5:
+            # The transport is recorded before each attempt. Retrying is only safe where the provider deduplicates on
+            # our idempotency key (Resend, 24 h) or nothing leaves the server (dev sink); SES has no such key, so a
+            # human must check whether the email went out.
+            if m.transport in ("resend", "dev_sink") and m.attempts < 5:
                 m.status = "approved"
+                if m.enrollment_id:
+                    db.execute(update(Enrollment).where(Enrollment.id == m.enrollment_id, Enrollment.status == "active")
+                               .values(next_send_at=now))
             else:
                 m.status, m.error = "failed", "Send outcome unknown after a worker crash — verify before resending."
+                if m.enrollment_id:
+                    db.execute(update(Enrollment).where(Enrollment.id == m.enrollment_id, Enrollment.status == "active")
+                               .values(status="failed", next_send_at=None, error=m.error))
         db.commit()
     return {"jobs_failed": jobs, "messages_released": len(stuck)}
 
 
 def workspace_exists(db, ws_id) -> bool:
     return db.get(Workspace, ws_id) is not None
+
+
+@celery_app.task(name="app.workers.tasks.refresh_sending_domains")
+def refresh_sending_domains() -> dict:
+    """Poll the provider for pending domains (and re-check verified ones every 6 h, so removed DNS records stop sends)."""
+    from app.services.sending_identity import refresh_due
+
+    with SessionLocal() as db:
+        stats = refresh_due(db)
+    if stats["checked"] or stats["errors"]:
+        log.info("sending_domains_refreshed", **stats)
+    return stats

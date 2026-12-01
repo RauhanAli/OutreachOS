@@ -434,3 +434,36 @@ export interface AgentRunRow {
   error: string | null;
   started_at: string;
 }
+
+export type SendingDomainStatus = "pending" | "verified" | "failed" | "suspended";
+
+export interface DnsRecord {
+  purpose: string | null;
+  type: string;
+  name: string;
+  value: string;
+  priority?: number | null;
+  ttl?: string | number | null;
+  /** Provider's per-record status (or for DMARC our own lookup: "found" | "missing"); null when unknown. */
+  status?: string | null;
+  required?: boolean;
+  note?: string;
+}
+
+export interface SendingDomain {
+  id: string;
+  domain: string;
+  status: SendingDomainStatus;
+  provider: "resend" | "ses" | "dev_sink";
+  provider_status: string | null;
+  simulated: boolean;
+  dns_records: DnsRecord[];
+  status_reason: string | null;
+  last_error: string | null;
+  verified_at: string | null;
+  last_checked_at: string | null;
+  suspended_at: string | null;
+  created_at: string;
+  /** Server-computed: can send right now with the deployment's transport. */
+  usable: boolean;
+}

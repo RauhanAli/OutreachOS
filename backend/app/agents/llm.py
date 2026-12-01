@@ -92,10 +92,19 @@ def output_schema(model: type[BaseModel]) -> dict:
     return schema
 
 
+CACHE_WRITE_MULTIPLIER = 1.25  # 5-minute ephemeral cache writes are billed at 1.25x the input rate
+
+
 def _cost(model: str, usage) -> float:
+    """USD for one response. `input_tokens` excludes cached tokens, so cache reads and cache writes are added
+    separately; omitting writes under-reports every first call that populates the system-prompt cache."""
+    if model not in PRICING:
+        log.warning("agent_pricing_unknown_model", model=model)
     inp, out, cache = PRICING.get(model, PRICING["claude-opus-5-5"])
     cached = getattr(usage, "cache_read_input_tokens", 0) or 0
-    return round((usage.input_tokens * inp + usage.output_tokens * out + cached * cache) / 1_000_000, 6)
+    written = getattr(usage, "cache_creation_input_tokens", 0) or 0
+    return round((usage.input_tokens * inp + usage.output_tokens * out + cached * cache
+                  + written * inp * CACHE_WRITE_MULTIPLIER) / 1_000_000, 6)
 
 
 _client: anthropic.Anthropic | None = None
@@ -206,7 +215,7 @@ def run_agent(
         run.input_tokens += response.usage.input_tokens
         run.output_tokens += response.usage.output_tokens
         run.cache_read_tokens += getattr(response.usage, "cache_read_input_tokens", 0) or 0
-        run.cost_usd = round(run.cost_usd + _cost(settings.anthropic_model, response.usage), 6)
+        run.cost_usd = round(run.cost_usd + _cost(run.model, response.usage), 6)  # served model (fallbacks)
 
         if response.stop_reason == "refusal":
             last_error = "The model declined this request"

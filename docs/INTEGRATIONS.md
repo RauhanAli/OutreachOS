@@ -49,15 +49,51 @@ Set `EMAIL_TRANSPORT` to one of:
 | Value | Use |
 |---|---|
 | `dev_sink` | Default in development. Nothing leaves the server; messages and events are marked `simulated`. Refused in production. |
-| `resend` | `RESEND_API_KEY`. Verify your sending domain in Resend (SPF, DKIM). |
-| `ses` | AWS credentials via the standard chain, `AWS_REGION`, optional `SES_CONFIGURATION_SET`. Verify the domain in SES and leave the sandbox. |
+| `resend` | `RESEND_API_KEY` with **full access** (sending-only keys can't manage domains). Optional `RESEND_DOMAIN_REGION`. |
+| `ses` | AWS credentials via the standard chain, `AWS_REGION`, optional `SES_CONFIGURATION_SET`. Leave the SES sandbox. |
 
-Also set `MESSAGE_ID_DOMAIN` to your sending domain so `Message-ID` headers match it, which helps threading
-and reputation.
+Also set `MESSAGE_ID_DOMAIN` to the platform's own sending domain (used for system mail and `Message-ID`
+headers). Verify that domain yourself in the provider console; tenants can never register it, its parent or its
+subdomains. List any other platform domains in `RESERVED_SENDING_DOMAINS`.
+
+### Sending domains (per workspace)
+
+Customers don't touch the provider console. Each workspace adds its own domains under **Settings → Workspace →
+Sending domains**, and OutreachOS creates the identity in the platform's Resend or SES account:
+
+1. An admin enters a domain (ideally a subdomain such as `mail.acme.com`, to keep cold outreach reputation off the
+   main domain). It is claimed for that workspace only; no other workspace can register it, a parent of it or a
+   subdomain of it.
+2. The page shows the DNS records to publish:
+   * **Resend:** an MX and an SPF TXT record on `send.<domain>` (bounce/return path) and a DKIM TXT record on
+     `resend._domainkey.<domain>`.
+   * **SES:** three DKIM CNAMEs (`<token>._domainkey.<domain>` → `<token>.dkim.amazonses.com`) and, recommended,
+     an MX and SPF TXT on `bounce.<domain>` (custom MAIL FROM, for SPF alignment).
+   * **DMARC** (both): a TXT on `_dmarc.<organisational domain>`, e.g. `v=DMARC1; p=none; rua=mailto:…`.
+     Gmail and Yahoo require DMARC for bulk senders. Keep an existing record if there is one; tighten to
+     `p=quarantine` once SPF and DKIM pass.
+3. Verification is whatever the provider reports. "Check now" asks the provider to re-check; a background task
+   also checks pending domains every 10 minutes and re-checks verified ones every 6 hours. DNS can take up to
+   72 hours; claims never verified within 72 hours lapse.
+4. The sender email on the workspace and on campaigns must be on a domain registered to the workspace. Sending
+   additionally requires the domain to be **verified with the current transport** and not suspended; this is
+   re-checked from the database immediately before every send and every manual reply. Until then sends are
+   deferred (retried hourly), not failed.
+5. Removing a domain deletes it at the provider first. If the provider can't be reached, nothing is removed.
+
+Under `dev_sink`, domains are marked verified immediately with a **Simulated** badge. A simulated verification
+is never accepted by a real transport, and switching `EMAIL_TRANSPORT` requires re-adding domains.
+
+Operators can suspend a domain (abuse, complaint spikes), which stops sending at once:
+`python -m app.cli domains suspend mail.acme.com --reason "complaint rate 0.6%"` (`unsuspend`, `refresh` and
+`list` also exist). Every change is written to the workspace's audit log.
+
+**SES IAM permissions:** `ses:SendRawEmail`, `ses:SendEmail`, `ses:CreateEmailIdentity`, `ses:GetEmailIdentity`,
+`ses:DeleteEmailIdentity`, `ses:PutEmailIdentityMailFromAttributes`.
 
 Every send includes `List-Unsubscribe` (an HTTPS one-click link plus a mailto) and `List-Unsubscribe-Post`.
 The link is signed with `SECRET_KEY` and served at `API_BASE_URL/api/v1/public/unsubscribe/…`. Every message
-ends with a footer containing the sender's legal name, postal address and the unsubscribe link. Campaigns cannot launch without a sender name, sender email and postal
+ends with a footer containing the sender's legal name, postal address and the unsubscribe link. Campaigns cannot launch without a sender name, a sender email on a verified sending domain and a postal
 address. The Integrations page has a domain checker for SPF, DKIM and DMARC.
 
 ### Delivery webhooks
@@ -69,6 +105,8 @@ Without these, bounces and complaints are not recorded and those addresses are n
 - **SES:** in the configuration set, publish Delivery, Bounce, Complaint and Reject events to an SNS topic, and
   subscribe `/api/v1/webhooks/ses` over HTTPS. The SNS signature is verified using the AWS certificate (only
   `sns.*.amazonaws.com` certificate URLs are accepted), and the subscription is confirmed automatically.
+  Set `SES_SNS_TOPIC_ARN` to that topic's ARN: messages from any other topic are rejected (a valid SNS signature
+  only proves AWS sent the message, not that it came from your topic). Required in production.
 
 Hard bounces and complaints add the address to the workspace's suppression list.
 

@@ -97,10 +97,10 @@ See [INTEGRATIONS.md](INTEGRATIONS.md) for how to obtain each one.
 |---|---|
 | AI | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` (default `claude-opus-5-5`), `ANTHROPIC_EFFORT` (default `medium`) |
 | Leads / research (platform defaults; workspaces can add their own) | `APOLLO_API_KEY`, `BRAVE_SEARCH_API_KEY`, `TAVILY_API_KEY` |
-| Resend | `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET` |
-| SES | `AWS_REGION`, `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (standard AWS chain), `SES_CONFIGURATION_SET` |
+| Resend | `RESEND_API_KEY` (full access: it manages tenants' domains), `RESEND_WEBHOOK_SECRET`, optional `RESEND_DOMAIN_REGION` |
+| SES | `AWS_REGION`, `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (standard AWS chain; IAM permissions in INTEGRATIONS.md), `SES_CONFIGURATION_SET`, `SES_SNS_TOPIC_ARN` (required: only this topic's notifications are accepted) |
 | Inbound email webhook | `INBOUND_WEBHOOK_SECRET` |
-| Message-ID domain | `MESSAGE_ID_DOMAIN` (your sending domain) |
+| Platform sending domain | `MESSAGE_ID_DOMAIN` (the platform's own domain for system mail; reserved from tenants), optional `RESERVED_SENDING_DOMAINS` |
 | Stripe | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_GROWTH`, `STRIPE_PRICE_AGENCY`, optional `PLANS_JSON`, `TRIAL_DAYS` |
 | Observability | `SENTRY_DSN`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`, `LOG_LEVEL`, `LOG_JSON=true` |
 | Safety switches | `ALLOW_DEMO_DATA` and `ALLOW_SIMULATED_AI` default to `false` outside development. Keep them off in production. |
@@ -117,7 +117,7 @@ a client choose its own key.
 |---|---|---|
 | Stripe | `https://api.yourdomain.com/api/v1/webhooks/stripe` | `checkout.session.completed`, `customer.subscription.created/updated/deleted`, `invoice.paid`, `invoice.payment_failed`, `invoice.finalized` |
 | Resend | `https://api.yourdomain.com/api/v1/webhooks/resend` | `email.delivered`, `email.bounced`, `email.complained`, `email.failed` |
-| SES (via SNS HTTPS subscription) | `https://api.yourdomain.com/api/v1/webhooks/ses` | Delivery, Bounce, Complaint, Reject on your configuration set. The endpoint confirms the subscription automatically after verifying the SNS signature. |
+| SES (via SNS HTTPS subscription) | `https://api.yourdomain.com/api/v1/webhooks/ses` | Delivery, Bounce, Complaint, Reject on your configuration set. The endpoint confirms the subscription automatically after checking the topic matches `SES_SNS_TOPIC_ARN` and verifying the SNS signature. |
 | Inbound email (optional, alternative to IMAP) | `https://api.yourdomain.com/api/v1/webhooks/inbound-email` | Signed POST; see INTEGRATIONS.md |
 
 Every webhook verifies its signature before acting. Delivery and billing events are deduplicated on the
@@ -131,7 +131,9 @@ provider's event id (`webhook_events`); inbound replies are deduplicated on thei
 4. Migrations are backwards compatible with the currently running code.
 5. Deploy API, then worker, then web.
 6. Smoke test: `/readyz` returns ok; sign in; the Integrations page shows the expected platform services as
-   configured; send one test campaign to an internal address.
+   configured; add and verify a sending domain in a test workspace; send one test campaign to an internal address.
+7. Changing `EMAIL_TRANSPORT` (e.g. Resend → SES) makes every existing sending domain unusable until it is
+   re-added and verified with the new provider. Plan it as a migration, not a config flip.
 
 ## Operations
 
@@ -141,6 +143,8 @@ provider's event id (`webhook_events`); inbound replies are deduplicated on thei
 - **Agent cost:** Settings → AI Research → Agent runs (admins) lists every call with tokens and cost.
 - **Stuck work:** the `reconcile_stuck` task fails jobs left `running` by a crashed worker and releases messages
   stuck in `sending`. Idempotency keys prevent double sends on retry.
+- **Sending domains:** the worker's beat schedule refreshes them every 10 minutes. Suspend a tenant's domain
+  with `python -m app.cli domains suspend <domain> --reason …` (in the API or worker container).
 - **Backups:** enable Neon point-in-time restore. Store `ENCRYPTION_KEY` and `SECRET_KEY` in a secrets manager.
 - **Rotating `SECRET_KEY`** signs everyone out and invalidates outstanding unsubscribe links. Unsubscribe still
   works through the `List-Unsubscribe` mailto and reply detection. Rotate during a quiet period.

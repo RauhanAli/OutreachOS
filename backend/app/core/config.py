@@ -55,8 +55,13 @@ class Settings(BaseSettings):
     resend_webhook_secret: str | None = None
     aws_region: str = "us-east-1"
     ses_configuration_set: str | None = None
+    resend_domain_region: str | None = None  # region for new Resend domains (us-east-1, eu-west-1, ...)
+    ses_sns_topic_arn: str | None = None  # the only SNS topic whose notifications /webhooks/ses accepts
     inbound_webhook_secret: str | None = None
     message_id_domain: str = "outreachos.local"
+    # Comma-separated domains tenants may never register (plus their sub/parent domains). MESSAGE_ID_DOMAIN is
+    # always reserved; add any other domain the platform sends from.
+    reserved_sending_domains: str = ""
 
     # Billing
     stripe_secret_key: str | None = None
@@ -94,6 +99,8 @@ class Settings(BaseSettings):
                 raise ValueError("ENCRYPTION_KEY must be set in production")
             if self.email_transport == "dev_sink":
                 raise ValueError("EMAIL_TRANSPORT=dev_sink is not allowed in production")
+            if self.email_transport == "ses" and not self.ses_sns_topic_arn:
+                raise ValueError("SES_SNS_TOPIC_ARN must be set in production so bounce/complaint webhooks are accepted")
             self.cookie_secure = True
         return self
 

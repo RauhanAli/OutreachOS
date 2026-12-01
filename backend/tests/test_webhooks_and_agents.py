@@ -204,6 +204,9 @@ def test_auto_send_only_when_explicitly_enabled(user_a, db, monkeypatch):
     ws.settings = {**ws.settings, "sender_email": "al@acmeco.io", "postal_address": "x", "auto_send_reply_categories": ["need_more_info"],
                    "auto_send_min_confidence": 0.8}
     _, m = _sent_message(db, ws)
+    from tests.conftest import add_verified_domain
+
+    add_verified_domain(db, ws.id, "acmeco.io")
     answer = {**VALID, "category": "need_more_info", "confidence": 0.95, "suggested_response": "Happy to explain more."}
     _live(monkeypatch, [_resp(json.dumps(answer)), _resp(json.dumps({**answer, "confidence": 0.5}))])
 
@@ -218,3 +221,74 @@ def test_auto_send_only_when_explicitly_enabled(user_a, db, monkeypatch):
     assert r1.response_status == "sent" and not r1.requires_review
     r2 = reply("What does it cost?", "<b@x>")
     assert r2.requires_review and "confidence" in r2.review_reason
+
+
+def _sns_signer(monkeypatch):
+    """Real RSA signing with a throwaway certificate standing in for the AWS SNS signing cert."""
+    import base64
+    from datetime import timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    from cryptography.x509.oid import NameOID
+
+    from app.api.routes import webhooks
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "sns.amazonaws.com")])
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(1).not_valid_before(datetime.now(UTC)).not_valid_after(datetime.now(UTC) + timedelta(days=1))
+            .sign(key, hashes.SHA256()))
+    monkeypatch.setattr(webhooks, "_sns_cert", lambda url: cert)
+
+    def sign(msg: dict) -> dict:
+        msg = {**msg, "SignatureVersion": "2",
+               "SigningCertURL": "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-x.pem"}
+        keys = ["Message", "MessageId", "Subject", "Timestamp", "TopicArn", "Type"]
+        to_sign = "".join(f"{k}\n{msg[k]}\n" for k in keys if k in msg).encode()
+        msg["Signature"] = base64.b64encode(key.sign(to_sign, padding.PKCS1v15(), hashes.SHA256())).decode()
+        return msg
+
+    return sign
+
+
+def test_ses_webhook_pins_topic_and_verifies_signature(client, user_a, db, monkeypatch):
+    ours = "arn:aws:sns:us-east-1:111111111111:outreachos-ses"
+    monkeypatch.setattr(settings, "ses_sns_topic_arn", ours)
+    sign = _sns_signer(monkeypatch)
+    ws = _ws(db, user_a)
+    _, m = _sent_message(db, ws, "gone@shipco.com")
+    m.provider_message_id = "ses-msg-1"
+    db.commit()
+    event = json.dumps({"eventType": "Bounce", "mail": {"messageId": "ses-msg-1"}, "bounce": {"bounceType": "Permanent"}})
+    note = {"Type": "Notification", "MessageId": "n-1", "Message": event, "Timestamp": "2026-12-01T00:00:00Z"}
+
+    # Correctly signed by AWS, but from someone else's topic → rejected, nothing suppressed.
+    r = client.post("/api/v1/webhooks/ses", content=json.dumps(sign({**note, "TopicArn": "arn:aws:sns:us-east-1:999:evil"})))
+    assert r.status_code == 400
+    # Our topic but a forged signature → rejected.
+    forged = {**sign({**note, "TopicArn": ours}), "Message": json.dumps({"eventType": "Complaint"})}
+    assert client.post("/api/v1/webhooks/ses", content=json.dumps(forged)).status_code == 400
+    assert client.post("/api/v1/webhooks/ses", content=b"not json").status_code == 400
+    assert db.query(SuppressionEntry).count() == 0
+
+    r = client.post("/api/v1/webhooks/ses", content=json.dumps(sign({**note, "TopicArn": ours})))
+    assert r.status_code == 200
+    db.expire_all()
+    assert db.get(EmailMessage, m.id).status == "bounced"
+    assert db.query(SuppressionEntry).filter_by(email="gone@shipco.com", reason="bounce").count() == 1
+
+
+def test_ses_subscription_for_foreign_topic_is_not_confirmed(client, user_a, monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(settings, "ses_sns_topic_arn", "arn:aws:sns:us-east-1:111111111111:outreachos-ses")
+    sign = _sns_signer(monkeypatch)
+    calls = []
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: calls.append(url))
+    sub = sign({"Type": "SubscriptionConfirmation", "MessageId": "s-1", "Message": "confirm", "Token": "t",
+                "SubscribeURL": "https://sns.us-east-1.amazonaws.com/?Action=ConfirmSubscription",
+                "Timestamp": "2026-12-01T00:00:00Z", "TopicArn": "arn:aws:sns:us-east-1:999:evil"})
+    assert client.post("/api/v1/webhooks/ses", content=json.dumps(sub)).status_code == 400
+    assert calls == []

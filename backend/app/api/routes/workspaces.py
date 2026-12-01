@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -41,6 +41,22 @@ class WorkspaceSettingsIn(BaseModel):
             raise ValueError(f"Allowed categories: {sorted(allowed)}")
         return v
 
+    @field_validator("scoring_weights")
+    @classmethod
+    def _weights(cls, v):
+        from app.services.scoring import DEFAULT_WEIGHTS
+
+        if v is None:
+            return v
+        unknown = set(v) - set(DEFAULT_WEIGHTS)
+        if unknown:
+            raise ValueError(f"Unknown scoring criteria: {sorted(unknown)}; allowed: {sorted(DEFAULT_WEIGHTS)}")
+        if any(not 0 <= w <= 100 for w in v.values()):
+            raise ValueError("Scoring weights must be between 0 and 100")
+        if sum({**DEFAULT_WEIGHTS, **v}.values()) == 0:
+            raise ValueError("At least one scoring weight must be above 0")
+        return v
+
     @field_validator("timezone")
     @classmethod
     def _tz(cls, v):
@@ -73,6 +89,10 @@ def get_workspace(ctx: WorkspaceContext = Depends(get_ws)):
 @router.patch("")
 def update_workspace(body: WorkspaceSettingsIn, ctx: WorkspaceContext = Depends(admin_ctx), db: Session = Depends(get_db)):
     data = body.model_dump(exclude_unset=True)
+    if data.get("sender_email"):
+        from app.services.sending_identity import ensure_sender_registered
+
+        ensure_sender_registered(db, ctx.workspace_id, str(data["sender_email"]))
     if "name" in data:
         ctx.workspace.name = data.pop("name")
     new_settings = dict(ctx.workspace.settings or {})
@@ -151,7 +171,7 @@ def remove_member(membership_id: uuid.UUID, ctx: WorkspaceContext = Depends(get_
 
 
 @router.get("/audit-log")
-def audit_log(limit: int = 100, ctx: WorkspaceContext = Depends(admin_ctx), db: Session = Depends(get_db)):
+def audit_log(limit: int = Query(100, ge=1, le=500), ctx: WorkspaceContext = Depends(admin_ctx), db: Session = Depends(get_db)):
     rows = db.execute(select(AuditLog, User.email).outerjoin(User, User.id == AuditLog.actor_user_id)
                       .where(AuditLog.organization_id == ctx.organization_id)
                       .order_by(AuditLog.created_at.desc()).limit(min(limit, 500))).all()

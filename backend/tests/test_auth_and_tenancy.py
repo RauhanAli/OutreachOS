@@ -118,3 +118,12 @@ def test_settings_validation(client, user_a):
     assert client.patch("/api/v1/workspace", json={"auto_send_reply_categories": ["unsubscribe"]}).status_code == 422
     r = client.patch("/api/v1/workspace", json={"postal_address": "1 Main St, Springfield", "timezone": "Europe/Berlin"})
     assert r.status_code == 200 and r.json()["settings"]["timezone"] == "Europe/Berlin"
+
+
+def test_scoring_weights_and_list_limits_are_validated(client, user_a):
+    assert client.patch("/api/v1/workspace", json={"scoring_weights": {"industry": -50}}).status_code == 422
+    assert client.patch("/api/v1/workspace", json={"scoring_weights": {"made_up": 10}}).status_code == 422
+    r = client.patch("/api/v1/workspace", json={"scoring_weights": {"industry": 40}})
+    assert r.status_code == 200 and r.json()["settings"]["scoring_weights"] == {"industry": 40}
+    for path in ("/api/v1/workspace/audit-log?limit=-1", "/api/v1/research?limit=-1", "/api/v1/agent-runs?limit=0"):
+        assert client.get(path).status_code == 422, path

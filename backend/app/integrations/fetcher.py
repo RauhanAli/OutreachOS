@@ -63,6 +63,12 @@ def normalize_url(url: str) -> str:
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path or "/", parts.query, ""))
 
 
+def resolve_public_ip(host: str, port: int) -> str:
+    """Resolve `host` and return one address, refusing if ANY resolved address is not globally routable.
+    Shared by every outbound connection to a user-supplied host (website fetching, IMAP)."""
+    return _resolve_public(host, port)
+
+
 def _resolve_public(host: str, port: int) -> str:
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -75,7 +81,9 @@ def _resolve_public(host: str, port: int) -> str:
         ip = ipaddress.ip_address(a.split("%")[0])
         if not ip.is_global or ip.is_multicast or (ip.version == 6 and ip.ipv4_mapped and not ip.ipv4_mapped.is_global):
             raise FetchError("Refusing to fetch a non-public address")
-    return sorted(addrs)[0]
+    # Prefer IPv4: lexical order puts IPv6 first for dual-stack hosts, and many hosts (containers, PaaS) have no
+    # IPv6 route, which made every fetch of a dual-stack site fail with "no route to host".
+    return sorted(addrs, key=lambda a: (":" in a, a))[0]
 
 
 def _check_url(url: str) -> tuple[str, str, int]:

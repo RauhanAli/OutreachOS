@@ -14,6 +14,7 @@ from app.models.enums import MessageStatus
 from app.services import campaigns as svc
 from app.services.audit import audit_ctx
 from app.services.jobs import create_job, job_out
+from app.services.sending_identity import ensure_sender_registered
 from app.workers import tasks
 
 router = APIRouter(prefix="/campaigns", tags=["campaigns"])
@@ -99,6 +100,7 @@ def create_campaign(body: CampaignIn, ctx: WorkspaceContext = Depends(member_ctx
         data[k] = str(data[k]) if data[k] else None
     data["sender_name"] = data["sender_name"] or ""
     data["sender_email"] = data["sender_email"] or ""
+    ensure_sender_registered(db, ctx.workspace_id, data["sender_email"])
     c = Campaign(workspace_id=ctx.workspace_id, created_by=ctx.user.id, status="draft", **data)
     db.add(c)
     db.flush()
@@ -141,6 +143,8 @@ def update_campaign(campaign_id: uuid.UUID, body: CampaignPatch, ctx: WorkspaceC
     if "writing_style" in data and data["writing_style"] not in STYLE_GUIDES:
         raise AppError("Unknown writing style", code="invalid_style")
     steps = data.pop("steps", None)
+    if data.get("sender_email"):
+        ensure_sender_registered(db, ctx.workspace_id, str(data["sender_email"]))
     for k, v in data.items():
         setattr(c, k, str(v) if k in ("sender_email", "reply_to") and v else v)
     if c.send_window_end <= c.send_window_start:

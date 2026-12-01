@@ -85,7 +85,10 @@ def connect(provider: str, body: ConnectIn, ctx: WorkspaceContext = Depends(admi
         integ = Integration(workspace_id=ctx.workspace_id, provider=provider, kind=meta["kind"])
         db.add(integ)
     integ.secret_encrypted = encrypt_secret(json.dumps(merged))
-    integ.config = {k: body.config[k] for k in meta["config"]}
+    new_config = {k: body.config[k] for k in meta["config"]}
+    if integ.config and integ.config != new_config:
+        integ.cursor = {}  # a different mailbox: its UIDs mean nothing for the old cursor
+    integ.config = new_config
     integ.enabled, integ.status, integ.last_error = True, "unverified", None
     audit_ctx(db, ctx, "integration.connected", "integration", provider)  # never log the secret
     db.flush()
@@ -106,9 +109,12 @@ def _test(integ: Integration, secrets: dict) -> None:
             from app.integrations.search.providers import tavily_search
             tavily_search(secrets["api_key"], "test", 1)
         elif integ.provider == "imap":
-            from app.integrations.inbox.imap import fetch_new
-            fetch_new(integ.config["host"], int(integ.config.get("port", 993)), integ.config["username"],
-                      secrets["password"], last_uid=10**12, limit=0)
+            from app.integrations.inbox.imap import current_max_uid
+            max_uid = current_max_uid(integ.config["host"], int(integ.config.get("port", 993)), integ.config["username"],
+                                      secrets["password"])
+            if "last_uid" not in (integ.cursor or {}):
+                # Start from "now": only mail arriving after the mailbox is connected is imported.
+                integ.cursor = {**(integ.cursor or {}), "last_uid": max_uid}
         integ.status, integ.last_error = "ok", None
     except Exception as exc:  # noqa: BLE001 - surface any provider error to the user
         integ.status, integ.last_error = "error", str(exc)[:500]

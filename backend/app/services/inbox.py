@@ -75,6 +75,11 @@ def ingest(db: Session, email: InboundEmail, workspace_id: uuid.UUID | None = No
     from_addr = parse_addr(email.from_email)
     contact = db.get(Contact, original.contact_id) if original else db.scalar(
         select(Contact).where(Contact.workspace_id == ws_id, Contact.email == from_addr))
+    if not original and not contact:
+        # A polled mailbox also receives newsletters, receipts and personal mail. Mail that answers none of our
+        # messages and comes from no known prospect is not a reply: don't store it or spend AI classifying it.
+        log.info("inbound_ignored_unrelated", source=email.source)
+        return None
     conv = upsert_conversation(db, ws_id, contact.id, original.campaign_id if original else None, email.subject) if contact else None
     reply = Reply(workspace_id=ws_id, conversation_id=conv.id if conv else None, contact_id=contact.id if contact else None,
                   in_reply_to_message_id=original.id if original else None, from_email=from_addr,
@@ -176,8 +181,9 @@ def apply_crm_effects(db: Session, reply: Reply) -> None:
             db.add(Opportunity(workspace_id=reply.workspace_id, contact_id=contact.id, company_id=contact.company_id,
                                campaign_id=original.campaign_id if original else None, source_reply_id=reply.id,
                                title=f"{company.name if company else contact.full_name} — {contact.full_name}",
-                               stage="meeting_scheduled" if cat == "meeting_requested" else "new",
-                               meeting_status="requested" if cat == "meeting_requested" else None))
+                               # A *requested* meeting is not a booked one: analytics counts meetings as measured, so
+                               # only a person (or a confirmed booking) may move the deal to meeting_scheduled.
+                               stage="new", meeting_status="requested" if cat == "meeting_requested" else None))
             contact.status = "opportunity" if cat != "meeting_requested" else "meeting"
     elif cat == "follow_up_later":
         due = reply.follow_up_date or (datetime.now(UTC) + timedelta(days=30))
@@ -228,6 +234,14 @@ def send_response(db: Session, ws: Workspace, reply: Reply, body: str, actor_id:
     if not reply.contact_id:
         raise AppError("Reply is not linked to a contact.", code="no_contact")
     original = db.get(EmailMessage, reply.in_reply_to_message_id) if reply.in_reply_to_message_id else None
+    from app.models import Campaign
+    from app.services.sending_identity import authorize_sender
+
+    campaign = db.get(Campaign, original.campaign_id) if original and original.campaign_id else None
+    transport = get_transport()
+    # Same rule as campaign sends: the From domain must be this workspace's, verified and not suspended.
+    authorize_sender(db, ws.id, (campaign.sender_email if campaign else None) or ws.settings.get("sender_email"),
+                     transport.name)
     subject = reply.subject if reply.subject.lower().startswith("re:") else f"Re: {reply.subject}"
     from app.core.config import settings
 
@@ -238,13 +252,9 @@ def send_response(db: Session, ws: Workspace, reply: Reply, body: str, actor_id:
                        message_id_header=f"<{uuid.uuid4().hex}@{settings.message_id_domain}>")
     db.add(msg)
     db.flush()
-    from app.models import Campaign
-
-    campaign = db.get(Campaign, msg.campaign_id) if msg.campaign_id else None
     outbound = build_outbound(ws, campaign, msg, None)
     outbound.headers["In-Reply-To"] = reply.provider_message_id
     outbound.headers["References"] = " ".join(filter(None, [original.message_id_header if original else None, reply.provider_message_id]))
-    transport = get_transport()
     try:
         result = transport.send(outbound)
     except TransportError as exc:

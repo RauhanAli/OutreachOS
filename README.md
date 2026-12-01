@@ -6,10 +6,10 @@ the loop at every step that matters.
 1. **Understand the business.** Claude reads your website and drafts a business profile, which you edit and approve.
 2. **Define who to sell to.** It generates ideal customer profiles, and you approve the ones to use.
 3. **Find leads.** Leads come from a licensed data provider (Apollo). Leads are never invented, and guessed emails are never shown as verified or sent to.
-4. **Research.** Each company is researched, and every signal carries a quote checked against its source page.
+4. **Research.** Each company is researched, and every signal carries a quote checked against the page or search result it came from.
 5. **Score.** Each score is split into provider data, verified evidence and AI assessment.
 6. **Write.** Emails are personalised and cite the evidence they use.
-7. **Approve and send.** A person approves the first campaign. Suppression lists, an unsubscribe in every email and daily limits are enforced.
+7. **Approve and send.** A person approves the first campaign. Each workspace sends only from its own sending domains, verified with the email provider (SPF/DKIM, DMARC guidance) and re-checked on the server before every send. Suppression lists, an unsubscribe in every email and daily limits are enforced.
 8. **Handle replies.** Opt-outs are detected by rules; uncertain or sensitive replies go to a human and are never auto-sent.
 9. **Track deals.** A pipeline, tasks, and analytics that keep measured numbers apart from estimates and simulated activity.
 10. **Billing** through Stripe.
@@ -55,6 +55,10 @@ Without any provider keys the app still runs the whole journey in development. I
 **demo leads** on `.example` domains and a **dev email sink** that sends nothing. Each of these is badged in the
 UI ("Simulated", "Demo") and kept out of measured analytics. Add keys to `backend/.env` to use real services
 (see [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)).
+
+In development, sending domains added under Settings → Workspace are verified instantly in simulation; with
+Resend or SES they must pass real DNS verification first. Live domain verification has not yet been run against
+either provider (see [docs/STATUS.md](docs/STATUS.md)).
 
 ### Everything in Docker
 
@@ -112,3 +116,4 @@ docs/                  Product and engineering docs
 | [Deployment](docs/DEPLOYMENT.md) | Vercel + Railway + Neon + Redis, environment variables, webhooks, release checklist |
 | [Integrations](docs/INTEGRATIONS.md) | Getting and configuring each provider credential |
 | [Status](docs/STATUS.md) | What is verified, what is only mocked, known limitations |
+| [Audit](docs/AUDIT.md) | Pre-launch technical audit: feature status, production blockers, remediation plan |

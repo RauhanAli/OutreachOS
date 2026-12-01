@@ -163,7 +163,7 @@ def research_and_qualify(body: ResearchIn, ctx: WorkspaceContext = Depends(membe
 
 
 @router.get("/research")
-def list_research(ctx: WorkspaceContext = Depends(get_ws), db: Session = Depends(get_db), limit: int = 50):
+def list_research(ctx: WorkspaceContext = Depends(get_ws), db: Session = Depends(get_db), limit: int = Query(50, ge=1, le=500)):
     rows = db.execute(select(CompanyResearch, Company.name, Company.is_demo).join(Company, Company.id == CompanyResearch.company_id)
                       .where(CompanyResearch.workspace_id == ctx.workspace_id)
                       .order_by(CompanyResearch.created_at.desc()).limit(min(limit, 200))).all()

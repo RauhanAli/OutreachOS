@@ -57,6 +57,17 @@ def delete_workspace(db: Session, ctx, confirm_name: str) -> None:
     remaining = db.scalar(select(func.count()).select_from(Workspace).where(Workspace.organization_id == ctx.organization_id))
     if remaining <= 1:
         raise AppError("You cannot delete your only workspace. Delete the organization instead.", code="last_workspace")
+    # Remove provider identities first. If the provider is unavailable this raises and nothing is deleted, so a
+    # verified identity can never be left orphaned in the shared provider account for someone else to claim.
+    from app.models import SendingDomain
+    from app.services.sending_identity import delete_provider_identity
+
+    for d in db.scalars(select(SendingDomain).where(SendingDomain.workspace_id == ctx.workspace_id)).all():
+        delete_provider_identity(d)
+        # Org-level entry (no workspace_id): audit rows keyed to the workspace are cascade-deleted with it.
+        audit(db, "sending_domain.removed", organization_id=ctx.organization_id, actor_user_id=ctx.user.id,
+              entity_type="sending_domain", entity_id=d.id,
+              meta={"domain": d.domain, "reason": "workspace_deleted", "workspace_id": str(ctx.workspace_id)})
     audit(db, "workspace.deleted", organization_id=ctx.organization_id, actor_user_id=ctx.user.id,
           entity_type="workspace", entity_id=ctx.workspace_id, meta={"name": ctx.workspace.name})
     db.delete(ctx.workspace)  # ON DELETE CASCADE removes all tenant data

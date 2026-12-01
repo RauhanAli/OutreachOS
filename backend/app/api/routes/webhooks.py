@@ -133,7 +133,18 @@ SES_TYPES = {"Delivery": "delivered", "Bounce": "bounced", "Complaint": "complai
 
 @router.post("/ses")
 async def ses_webhook(request: Request, db: Session = Depends(get_db)):
-    msg = json.loads(await request.body())
+    if not settings.ses_sns_topic_arn:
+        raise NotConfigured("SES_SNS_TOPIC_ARN is not set")
+    try:
+        msg = json.loads(await request.body())
+    except ValueError as exc:
+        raise AppError("Malformed SNS message", code="invalid_signature") from exc
+    if not isinstance(msg, dict):
+        raise AppError("Malformed SNS message", code="invalid_signature")
+    # A valid SNS signature only proves AWS sent the message, not that it came from OUR topic: any AWS account can
+    # subscribe this URL to its own topic. Pin the topic before trusting (or confirming) anything.
+    if msg.get("TopicArn") != settings.ses_sns_topic_arn:
+        raise AppError("Unexpected SNS topic", code="invalid_signature")
     verify_sns(msg)
     if msg.get("Type") == "SubscriptionConfirmation":
         sub_url = msg.get("SubscribeURL", "")

@@ -46,7 +46,7 @@ export function CampaignSettingsFields({ value, onChange, showTimezone = true, d
       </Field>
       <div className="grid gap-4 sm:grid-cols-3">
         <Field label="Sender name"><Input value={value.sender_name} onChange={(e) => set("sender_name", e.target.value)} disabled={disabled} /></Field>
-        <Field label="Sender email" hint="Blank = workspace default"><Input type="email" value={value.sender_email} onChange={(e) => set("sender_email", e.target.value)} disabled={disabled} /></Field>
+        <Field label="Sender email" hint="Blank = workspace default. Must be on a verified sending domain of this workspace."><Input type="email" value={value.sender_email} onChange={(e) => set("sender_email", e.target.value)} disabled={disabled} /></Field>
         <Field label="Reply-to (optional)"><Input type="email" value={value.reply_to} onChange={(e) => set("reply_to", e.target.value)} disabled={disabled} /></Field>
       </div>
       <div className="grid gap-4 sm:grid-cols-4">

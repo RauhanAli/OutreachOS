@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -176,7 +176,7 @@ def job_status(job_id: uuid.UUID, ctx: WorkspaceContext = Depends(get_ws), db: S
 
 
 @router.get("/agent-runs")
-def agent_runs(limit: int = 50, agent: str | None = None, ctx: WorkspaceContext = Depends(admin_ctx),
+def agent_runs(limit: int = Query(50, ge=1, le=500), agent: str | None = None, ctx: WorkspaceContext = Depends(admin_ctx),
                db: Session = Depends(get_db)):
     q = select(AgentRun).where(AgentRun.workspace_id == ctx.workspace_id)
     if agent:

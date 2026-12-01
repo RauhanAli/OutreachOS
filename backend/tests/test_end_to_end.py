@@ -94,6 +94,11 @@ def test_full_journey(client, user_a, db, monkeypatch):
 
     r = client.post(f"/api/v1/campaigns/{camp['id']}/messages/approve", json={"message_ids": [m["id"] for m in msgs]})
     assert r.json()["approved"] == 6
+    # Sender identity: an unregistered domain is refused; the dev sink "verifies" a registered one (simulated).
+    r = client.patch("/api/v1/workspace", json={"sender_email": "alice@acmeco.io"})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "sender_domain_not_registered"
+    r = client.post("/api/v1/sending-domains", json={"domain": "acmeco.io"})
+    assert r.status_code == 201 and r.json()["status"] == "verified" and r.json()["simulated"] is True
     client.patch("/api/v1/workspace", json={"sender_name": "Alice", "sender_email": "alice@acmeco.io",
                                             "postal_address": "1 Dock Rd, Rotterdam", "daily_send_limit": 2})
     r = client.post(f"/api/v1/campaigns/{camp['id']}/launch", json={"confirm_compliance": False})
@@ -119,7 +124,7 @@ def test_full_journey(client, user_a, db, monkeypatch):
     db.refresh(reply)
     assert reply.category == "meeting_requested" and reply.requires_review  # nothing auto-sent by default
     opps = client.get("/api/v1/opportunities").json()["items"]
-    assert len(opps) == 1 and opps[0]["stage"] == "meeting_scheduled"
+    assert len(opps) == 1 and opps[0]["stage"] == "new" and opps[0]["meeting_status"] == "requested"
     follow_up = db.query(EmailMessage).filter_by(enrollment_id=target.enrollment_id, step_number=2).one()
     assert follow_up.status == "cancelled"
 

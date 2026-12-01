@@ -111,7 +111,8 @@ def campaign_table(db: Session, ws, since) -> list[dict]:
         sent = db.scalar(select(func.count()).select_from(EmailEvent).join(EmailMessage, EmailMessage.id == EmailEvent.message_id)
                          .where(EmailMessage.campaign_id == c.id, EmailEvent.type == "sent", EmailEvent.simulated.is_(False))) or 0
         bounced = db.scalar(select(func.count()).select_from(EmailEvent).join(EmailMessage, EmailMessage.id == EmailEvent.message_id)
-                            .where(EmailMessage.campaign_id == c.id, EmailEvent.type == "bounced")) or 0
+                            .where(EmailMessage.campaign_id == c.id, EmailEvent.type == "bounced",
+                                   EmailEvent.simulated.is_(False))) or 0
         rq = select(Reply).join(EmailMessage, EmailMessage.id == Reply.in_reply_to_message_id).where(
             EmailMessage.campaign_id == c.id, Reply.simulated.is_(False))
         replies = db.scalar(select(func.count()).select_from(rq.subquery())) or 0

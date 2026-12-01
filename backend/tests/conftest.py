@@ -80,3 +80,17 @@ def make_client():
     yield _make
     for c in clients:
         c.close()
+
+
+def add_verified_domain(db, workspace_id, domain: str, provider: str = "dev_sink"):
+    """Test helper: a sending domain already verified with `provider` for this workspace."""
+    from datetime import UTC, datetime
+
+    from app.models import SendingDomain
+
+    d = SendingDomain(workspace_id=workspace_id, domain=domain, provider=provider, status="verified",
+                      provider_identity_id=f"id-{domain}", simulated=provider == "dev_sink",
+                      verified_at=datetime.now(UTC), dns_records=[])
+    db.add(d)
+    db.commit()
+    return d

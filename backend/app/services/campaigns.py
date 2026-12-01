@@ -31,6 +31,7 @@ from app.services.audit import audit_ctx
 from app.services.business import get_profile, seller_summary
 from app.services.compliance import compliance_gaps, footer, is_suppressed, unsubscribe_url
 from app.services.research import latest_research
+from app.services.sending_identity import SenderNotAuthorized, authorize_sender
 
 SENDABLE_EMAIL_STATUSES = {"verified", "unverified", "demo"}  # guessed/invalid/unavailable are never sent to
 CLICHES = ["hope this email finds you well", "i came across your profile", "synergy", "game-changer", "game changer",
@@ -227,6 +228,12 @@ def launch_readiness(db: Session, ctx, campaign: Campaign) -> dict:
     approved_first = db.scalar(select(func.count()).select_from(EmailMessage).where(
         EmailMessage.campaign_id == campaign.id, EmailMessage.step_number == 1,
         EmailMessage.status == MessageStatus.approved.value)) or 0
+    sender = campaign.sender_email or ws.settings.get("sender_email")
+    if sender:
+        try:
+            authorize_sender(db, ws.id, sender, settings.email_transport)
+        except SenderNotAuthorized as exc:
+            gaps.append(exc.message)
     if not approved_first:
         gaps.append("At least one approved first email")
     if not campaign.steps:
@@ -306,21 +313,43 @@ def _sent_today(db: Session, *, campaign_id=None, workspace_id=None) -> int:
     return db.scalar(q) or 0
 
 
+SENDER_BLOCKED_RETRY = timedelta(hours=1)  # re-check a blocked sender hourly; nothing is sent meanwhile
+SEND_LEASE = timedelta(minutes=15)  # an enrollment mid-send is invisible to other dispatchers for this long
+
+
+def _due(now: datetime):
+    return (Enrollment.status == EnrollmentStatus.active.value, Enrollment.next_send_at <= now,
+            Campaign.status == CampaignStatus.active.value)
+
+
 def dispatch_due(db: Session, now: datetime | None = None, batch: int = 100) -> dict:
+    """Send due emails. Each enrollment is claimed, processed and committed in its own transaction, so a failure
+    or crash part-way through never rolls back (and later repeats) sends that already reached the provider."""
     now = now or datetime.now(UTC)
-    rows = db.execute(
-        select(Enrollment, Campaign).join(Campaign, Campaign.id == Enrollment.campaign_id)
-        .where(Enrollment.status == EnrollmentStatus.active.value, Enrollment.next_send_at <= now,
-               Campaign.status == CampaignStatus.active.value)
-        .order_by(Enrollment.next_send_at).limit(batch)
-        .with_for_update(of=Enrollment, skip_locked=True)
-    ).all()
-    stats = {"considered": len(rows), "sent": 0, "deferred": 0, "stopped": 0, "failed": 0}
+    ids = db.scalars(select(Enrollment.id).join(Campaign, Campaign.id == Enrollment.campaign_id)
+                     .where(*_due(now)).order_by(Enrollment.next_send_at).limit(batch)).all()
+    db.rollback()
+    stats = {"considered": 0, "sent": 0, "deferred": 0, "stopped": 0, "failed": 0}
     transport = get_transport()
-    for enr, campaign in rows:
-        outcome = _process_enrollment(db, enr, campaign, transport, now)
+    for enr_id in ids:
+        row = db.execute(
+            select(Enrollment, Campaign).join(Campaign, Campaign.id == Enrollment.campaign_id)
+            .where(Enrollment.id == enr_id, *_due(now))
+            .with_for_update(of=Enrollment, skip_locked=True)
+        ).first()
+        if not row:  # claimed by another dispatcher, or no longer due
+            db.rollback()
+            continue
+        stats["considered"] += 1
+        enr, campaign = row
+        try:
+            outcome = _process_enrollment(db, enr, campaign, transport, now)
+            db.commit()
+        except Exception:  # noqa: BLE001 - one bad enrollment must not stop (or undo) the rest
+            db.rollback()
+            log.exception("dispatch_enrollment_failed", enrollment_id=str(enr_id))
+            outcome = "failed"
         stats[outcome] += 1
-    db.commit()
     return stats
 
 
@@ -340,6 +369,10 @@ def _process_enrollment(db: Session, enr: Enrollment, campaign: Campaign, transp
     if not msg:
         enr.status, enr.next_send_at = EnrollmentStatus.completed.value, None
         return "stopped"
+    if msg.status == MessageStatus.sending.value:
+        # A previous attempt may have reached the provider; never send again blindly. reconcile_stuck resolves it.
+        enr.next_send_at = now + SEND_LEASE
+        return "deferred"
     if msg.status != MessageStatus.approved.value:
         enr.status = EnrollmentStatus.pending_approval.value  # waits for a human to approve the next step
         return "deferred"
@@ -362,6 +395,14 @@ def _process_enrollment(db: Session, enr: Enrollment, campaign: Campaign, transp
         msg.status, msg.error = MessageStatus.failed.value, "Demo contacts cannot be sent through a real email transport"
         enr.status, enr.error = EnrollmentStatus.failed.value, msg.error
         return "failed"
+    # Re-checked from the database immediately before every send: the From domain must belong to THIS workspace,
+    # be verified with this transport and not be suspended. Domains can fail or be suspended mid-campaign.
+    try:
+        authorize_sender(db, ws.id, campaign.sender_email or ws.settings.get("sender_email"), transport.name)
+    except SenderNotAuthorized as exc:
+        log.warning("send_blocked_sender", enrollment_id=str(enr.id), reason=exc.message)
+        enr.next_send_at, enr.error = now + SENDER_BLOCKED_RETRY, exc.message
+        return "deferred"
 
     return _send(db, ws, campaign, enr, contact, msg, transport, now)
 
@@ -394,7 +435,11 @@ def _send(db: Session, ws, campaign, enr, contact, msg, transport, now) -> str:
     msg.message_id_header = msg.message_id_header or f"<{uuid.uuid4().hex}@{settings.message_id_domain}>"
     msg.status, msg.attempts = MessageStatus.sending.value, msg.attempts + 1
     msg.from_email = campaign.sender_email or ws.settings.get("sender_email") or ""
-    db.flush()
+    msg.transport = transport.name  # which transport the attempt went to; needed to recover a crashed send safely
+    enr.next_send_at = now + SEND_LEASE
+    # Commit the in-flight state BEFORE calling the provider: if we crash after the provider accepts the email, the
+    # message stays 'sending' (never silently retried) instead of rolling back to 'approved' and being sent twice.
+    db.commit()
     try:
         result = transport.send(build_outbound(ws, campaign, msg, previous))
     except TransportError as exc:
@@ -409,6 +454,7 @@ def _send(db: Session, ws, campaign, enr, contact, msg, transport, now) -> str:
         enr.next_send_at = now + timedelta(minutes=10 * msg.attempts)
         return "deferred"
 
+    enr.error = None
     msg.status, msg.sent_at, msg.transport = MessageStatus.sent.value, now, result.transport
     msg.provider_message_id = result.provider_message_id
     msg.simulated = msg.simulated or result.simulated

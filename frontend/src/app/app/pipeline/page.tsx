@@ -132,6 +132,11 @@ function Board() {
                   <Card key={o.id} size="sm" className="cursor-pointer transition-shadow hover:shadow-md" onClick={() => can("member") && setEditing(o)}>
                     <CardContent className="space-y-2">
                       <p className="text-sm leading-snug font-medium">{o.title}</p>
+                      {o.meeting_status === "requested" && (
+                        <p className="flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400">
+                          <CalendarClock className="size-3" /> Meeting requested — not booked yet
+                        </p>
+                      )}
                       {o.contact && (
                         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                           <Link href={`/app/contacts/${o.contact.id}`} onClick={(e) => e.stopPropagation()} className="hover:underline">{o.contact.full_name}</Link>
