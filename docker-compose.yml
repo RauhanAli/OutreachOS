@@ -1,0 +1,60 @@
+# Local development stack for OutreachOS.
+# Ports are offset (5434/6380) to avoid clashing with host-installed services.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: outreachos
+      POSTGRES_PASSWORD: outreachos
+      POSTGRES_DB: outreachos
+    ports: ["5434:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U outreachos"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6380:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: ./backend
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    env_file: [./backend/.env]
+    environment:
+      DATABASE_URL: postgresql+psycopg://outreachos:outreachos@postgres:5432/outreachos
+      REDIS_URL: redis://redis:6379/0
+    ports: ["8000:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    profiles: [full]
+
+  worker:
+    build: ./backend
+    command: celery -A app.workers.celery_app worker -B --loglevel=INFO
+    env_file: [./backend/.env]
+    environment:
+      DATABASE_URL: postgresql+psycopg://outreachos:outreachos@postgres:5432/outreachos
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    profiles: [full]
+
+  web:
+    build:
+      context: ./frontend
+      args:
+        BACKEND_URL: http://api:8000  # baked into the /api rewrite at build time
+    ports: ["3000:3000"]
+    depends_on: [api]
+    profiles: [full]
+
+volumes:
+  pgdata:
