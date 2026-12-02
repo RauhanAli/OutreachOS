@@ -49,5 +49,5 @@ def get_provider(db: Session, workspace_id: uuid.UUID, key: str) -> LeadProvider
         api_key = secrets.get("api_key") or settings.apollo_api_key
         if not api_key:
             raise NotConfigured("Apollo is not connected. Add your Apollo API key under Integrations.")
-        return ApolloProvider(api_key)
+        return ApolloProvider(api_key, platform_key=not secrets.get("api_key"))
     raise AppError(f"Unknown provider {key}", code="unknown_provider")

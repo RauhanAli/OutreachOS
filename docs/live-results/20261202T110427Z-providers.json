@@ -1,0 +1,226 @@
+{
+  "generated_at": "20261202T110427Z",
+  "app_env": "development",
+  "results": [
+    {
+      "provider": "anthropic",
+      "check": "auth_and_connectivity",
+      "status": "not_run",
+      "detail": "ANTHROPIC_API_KEY is not configured.",
+      "evidence": {},
+      "ms": null,
+      "at": "2026-12-02T11:04:16+00:00"
+    },
+    {
+      "provider": "anthropic",
+      "check": "invalid_credentials_mapped",
+      "status": "passed",
+      "detail": "real 401 \u2192 AgentError 'credentials rejected' (no retry)",
+      "evidence": {
+        "error": "reply_classification failed: Anthropic credentials rejected: Error code: 401 - {'type': 'error', 'error': {'type': 'authentication_error', 'message': 'invalid x-api-key'}, 'request_id': 'req_011ChcnhCY5mmXcQTDTRkEcx'}"
+      },
+      "ms": 3970,
+      "at": "2026-12-02T11:04:20+00:00"
+    },
+    {
+      "provider": "anthropic",
+      "check": "timeout_mapped",
+      "status": "passed",
+      "detail": "client timeout \u2192 AgentError 'Could not reach Anthropic (timeout/connection)'",
+      "evidence": {
+        "error": "reply_classification failed: Could not reach Anthropic (timeout/connection)"
+      },
+      "ms": 47,
+      "at": "2026-12-02T11:04:20+00:00"
+    },
+    {
+      "provider": "anthropic",
+      "check": "agent_call_and_cost_tracking",
+      "status": "not_run",
+      "detail": "Costs money or credits: re-run with --spend.",
+      "evidence": {},
+      "ms": null,
+      "at": "2026-12-02T11:04:20+00:00"
+    },
+    {
+      "provider": "anthropic",
+      "check": "rate_limit_live",
+      "status": "manual",
+      "detail": "Not provoked deliberately. The SDK retries 429/5xx (max_retries=3, honouring retry-after); run_agent then fails with 'Rate limited by Anthropic after retries' (mocked test). Live headers are recorded by auth_and_connectivity.",
+      "evidence": {},
+      "ms": null,
+      "at": "2026-12-02T11:04:20+00:00"
+    },
+    {
+      "provider": "apollo",
+      "check": "auth_and_connectivity",
+      "status": "not_run",
+      "detail": "APOLLO_API_KEY is not configured.",
+      "evidence": {},
+      "ms": null,
+      "at": "2026-12-02T11:04:20+00:00"
+    },
+    {
+      "provider": "apollo",
+      "check": "invalid_credentials_mapped",
+      "status": "passed",
+      "detail": "Apollo rejected the API key",
+      "evidence": {},
+      "ms": 852,
+      "at": "2026-12-02T11:04:21+00:00"
+    },
+    {
+      "provider": "apollo",
+      "check": "timeout_mapped",
+      "status": "passed",
+      "detail": "Apollo timed out. Please try again.",
+      "evidence": {},
+      "ms": 43,
+      "at": "2026-12-02T11:04:21+00:00"
+    },
+    {
+      "provider": "apollo",
+      "check": "people_search",
+      "status": "not_run",
+      "detail": "Costs money or credits: re-run with --spend.",
+      "evidence": {},
+      "ms": null,
+      "at": "2026-12-02T11:04:21+00:00"
+    },
+    {
+      "provider": "resend",
+      "check": "auth_and_connectivity",
+      "status": "not_run",
+      "detail": "RESEND_API_KEY is not configured.",
+      "evidence": {},
+      "ms": null,
+      "at": "2026-12-02T11:04:21+00:00"
+    },
+    {
+      "provider": "resend",
+      "check": "invalid_credentials_mapped",
+      "status": "passed",
+      "detail": "kind=auth: Resend rejected the API key. Managing domains needs an active full-access key.",
+      "evidence": {},
+      "ms": 1489,
+      "at": "2026-12-02T11:04:23+00:00"
+    },
+    {
+      "provider": "resend",
+      "check": "timeout_mapped",
+      "status": "passed",
+      "detail": "transient: Resend unreachable: ConnectTimeout",
+      "evidence": {},
+      "ms": 395,
+      "at": "2026-12-02T11:04:23+00:00"
+    },
+    {
+      "provider": "ses",
+      "check": "auth_and_account",
+      "status": "not_run",
+      "detail": "No AWS credentials found (env, profile or web identity).",
+      "evidence": {},
+      "ms": null,
+      "at": "2026-12-02T11:04:23+00:00"
+    },
+    {
+      "provider": "ses",
+      "check": "invalid_credentials_mapped",
+      "status": "passed",
+      "detail": "kind=auth: AWS rejected the credentials or IAM policy (UnrecognizedClientException).",
+      "evidence": {},
+      "ms": 1476,
+      "at": "2026-12-02T11:04:25+00:00"
+    },
+    {
+      "provider": "ses",
+      "check": "timeout_mapped",
+      "status": "passed",
+      "detail": "transient: SES unreachable: ConnectTimeoutError",
+      "evidence": {},
+      "ms": 14,
+      "at": "2026-12-02T11:04:25+00:00"
+    },
+    {
+      "provider": "ses",
+      "check": "sns_topic_pinned",
+      "status": "not_run",
+      "detail": "SES_SNS_TOPIC_ARN is not configured.",
+      "evidence": {},
+      "ms": null,
+      "at": "2026-12-02T11:04:25+00:00"
+    },
+    {
+      "provider": "stripe",
+      "check": "auth_and_test_mode",
+      "status": "not_run",
+      "detail": "STRIPE_SECRET_KEY is not configured.",
+      "evidence": {},
+      "ms": null,
+      "at": "2026-12-02T11:04:25+00:00"
+    },
+    {
+      "provider": "stripe",
+      "check": "prices_configured",
+      "status": "not_run",
+      "detail": "STRIPE_SECRET_KEY is not configured.",
+      "evidence": {},
+      "ms": null,
+      "at": "2026-12-02T11:04:25+00:00"
+    },
+    {
+      "provider": "stripe",
+      "check": "webhook_endpoint_registered",
+      "status": "not_run",
+      "detail": "STRIPE_SECRET_KEY is not configured.",
+      "evidence": {},
+      "ms": null,
+      "at": "2026-12-02T11:04:25+00:00"
+    },
+    {
+      "provider": "stripe",
+      "check": "invalid_credentials_mapped",
+      "status": "passed",
+      "detail": "AuthenticationError (401)",
+      "evidence": {},
+      "ms": 1116,
+      "at": "2026-12-02T11:04:26+00:00"
+    },
+    {
+      "provider": "stripe",
+      "check": "subscription_lifecycle",
+      "status": "not_run",
+      "detail": "STRIPE_SECRET_KEY is not configured.",
+      "evidence": {},
+      "ms": null,
+      "at": "2026-12-02T11:04:26+00:00"
+    },
+    {
+      "provider": "stripe",
+      "check": "hosted_checkout_completion",
+      "status": "manual",
+      "detail": "Completing Checkout needs a browser: sign in to the app in test mode, Billing \u2192 choose a plan, pay with 4242 4242 4242 4242 (any future date/CVC). Then confirm the plan in the app and the checkout.session.completed delivery in the Stripe dashboard.",
+      "evidence": {},
+      "ms": null,
+      "at": "2026-12-02T11:04:26+00:00"
+    },
+    {
+      "provider": "search",
+      "check": "query",
+      "status": "not_run",
+      "detail": "Costs money or credits: re-run with --spend.",
+      "evidence": {},
+      "ms": null,
+      "at": "2026-12-02T11:04:26+00:00"
+    },
+    {
+      "provider": "search",
+      "check": "invalid_credentials_mapped",
+      "status": "passed",
+      "detail": "brave: invalid key \u2192 empty result, failure recorded for monitoring",
+      "evidence": {},
+      "ms": 1227,
+      "at": "2026-12-02T11:04:27+00:00"
+    }
+  ]
+}

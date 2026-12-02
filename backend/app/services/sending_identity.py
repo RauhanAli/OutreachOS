@@ -188,7 +188,16 @@ def register_domain(db: Session, ctx, raw_domain: str) -> SendingDomain:
         provider = get_domain_provider(transport)
         state = provider.create(domain)
     except DomainProviderError as exc:
-        log.warning("sending_domain_create_failed", domain=domain, error=exc.message, transient=exc.transient)
+        log.warning("sending_domain_create_failed", domain=domain, error=exc.message, kind=exc.kind)
+        from app.services.monitoring import record_provider_failure
+
+        record_provider_failure(transport, "domain_create", exc.kind)
+        if exc.kind == "duplicate":
+            raise Conflict(exc.message, code="domain_unavailable") from exc
+        if exc.kind == "auth":
+            # The platform's credentials are wrong: the customer can't fix this, so don't show them the details.
+            raise AppError("Sending domains can't be added right now. Our team has been notified.",
+                           code="provider_misconfigured") from exc
         msg = ("The email provider is temporarily unavailable. Please try again in a few minutes." if exc.transient
                else exc.message)
         raise AppError(msg, code="provider_unavailable" if exc.transient else "provider_error") from exc
@@ -250,6 +259,9 @@ def refresh_domain(db: Session, d: SendingDomain, *, actor_user_id=None, workspa
         state = provider.verify(d.provider_identity_id or d.domain, d.domain) if trigger else \
             provider.get(d.provider_identity_id or d.domain, d.domain)
     except DomainProviderError as exc:
+        from app.services.monitoring import record_provider_failure
+
+        record_provider_failure(d.provider, "domain_refresh", exc.kind)
         d.last_checked_at = datetime.now(UTC)
         if exc.transient:
             d.last_error = f"{exc.message}. Status unchanged; will retry."

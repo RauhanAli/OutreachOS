@@ -32,6 +32,23 @@ def tavily_search(api_key: str, query: str, count: int = 5) -> list[SearchHit]:
             for x in r.json().get("results", [])]
 
 
+def _failure_kind(exc: httpx.HTTPError, status: int | None) -> str:
+    """Brave reports an invalid key as 422 SUBSCRIPTION_TOKEN_INVALID with meta.component "authentication" (seen
+    live 2026-12-02), not 401/403, so the status code alone would call a revoked platform key a bad request."""
+    if status in (401, 403):
+        return "auth"
+    if status is None or status == 429 or status >= 500:
+        return "transient"
+    try:
+        err = (exc.response.json() or {}).get("error") or {}
+    except (ValueError, AttributeError):
+        err = {}
+    if isinstance(err, dict) and ((err.get("meta") or {}).get("component") == "authentication"
+                                  or "TOKEN" in str(err.get("code") or "")):
+        return "auth"
+    return "rejected"
+
+
 def search_web(query: str, count: int = 5, keys: dict | None = None) -> list[SearchHit]:
     keys = keys or {}
     brave = keys.get("brave") or settings.brave_search_api_key
@@ -42,7 +59,13 @@ def search_web(query: str, count: int = 5, keys: dict | None = None) -> list[Sea
         if tavily:
             return tavily_search(tavily, query, count)
     except httpx.HTTPError as exc:
-        log.warning("search_failed", error=str(exc))
+        from app.services.monitoring import record_provider_failure
+
+        status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+        kind = _failure_kind(exc, status)
+        platform = not (keys.get("brave") or keys.get("tavily"))
+        record_provider_failure("brave" if brave else "tavily", "search", kind if platform or kind == "transient" else "tenant")
+        log.warning("search_failed", error=str(exc)[:200], status=status)
     return []
 
 

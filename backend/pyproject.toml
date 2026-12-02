@@ -29,6 +29,10 @@ dependencies = [
   "opentelemetry-exporter-otlp-proto-http>=1.27",
   "opentelemetry-instrumentation-fastapi>=0.48b0",
   "opentelemetry-instrumentation-sqlalchemy>=0.48b0",
+  "greenlet>=3.1",  # required by the SQLAlchemy instrumentor on SQLAlchemy 2.1 (see core/observability.py)
+  "opentelemetry-instrumentation-celery>=0.48b0",
+  "opentelemetry-instrumentation-httpx>=0.48b0",
+  "opentelemetry-instrumentation-botocore>=0.48b0",
   "langfuse>=2.50",
   "python-multipart>=0.0.9",
   "boto3>=1.35",
@@ -38,7 +42,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.3", "pytest-cov>=5.0", "ruff>=0.6", "respx>=0.21", "freezegun>=1.5"]
+dev = ["pytest>=8.3", "pytest-cov>=5.0", "ruff>=0.6", "respx>=0.21", "freezegun>=1.5", "pip-audit>=2.7"]
 
 [tool.ruff]
 line-length = 110
@@ -47,6 +51,11 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S"]
 ignore = ["S101", "B008", "S311", "E501", "UP047", "UP046", "S110"]
+
+[tool.ruff.lint.isort]
+# The local alembic/ migrations folder would otherwise make ruff treat the `alembic` package as first-party.
+known-third-party = ["alembic"]
+known-first-party = ["app"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

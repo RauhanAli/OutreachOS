@@ -18,7 +18,24 @@ from app.services.plans import get_plans, plan_for_price
 def _client() -> stripe.StripeClient:
     if not settings.stripe_secret_key:
         raise NotConfigured("Billing is not configured: set STRIPE_SECRET_KEY and STRIPE_PRICE_* variables.")
-    return stripe.StripeClient(settings.stripe_secret_key)
+    return stripe.StripeClient(settings.stripe_secret_key, max_network_retries=2)
+
+
+def _stripe_failure(exc: stripe.StripeError, operation: str) -> AppError:
+    """Record the failure for monitoring and return a customer-safe error."""
+    from app.services.monitoring import record_provider_failure
+
+    if isinstance(exc, stripe.AuthenticationError | stripe.PermissionError):
+        kind = "auth"
+    elif isinstance(exc, stripe.APIConnectionError | stripe.RateLimitError) or (exc.http_status or 0) >= 500:
+        kind = "transient"
+    else:
+        kind = "rejected"
+    record_provider_failure("stripe", operation, kind)
+    log.warning("stripe_error", operation=operation, kind=kind, error=type(exc).__name__, request_id=exc.request_id)
+    if kind == "transient":
+        return AppError("Billing is temporarily unavailable. Please try again in a few minutes.", code="billing_unavailable")
+    return AppError("Billing could not complete this request. Our team has been notified.", code="billing_error")
 
 
 def _ts(v) -> datetime | None:
@@ -28,7 +45,12 @@ def _ts(v) -> datetime | None:
 def ensure_customer(db: Session, org: Organization, email: str) -> str:
     if org.stripe_customer_id:
         return org.stripe_customer_id
-    cust = _client().v1.customers.create(params={"name": org.name, "email": email, "metadata": {"organization_id": str(org.id)}})
+    try:
+        cust = _client().v1.customers.create(
+            params={"name": org.name, "email": email, "metadata": {"organization_id": str(org.id)}},
+            options={"idempotency_key": f"customer-{org.id}"})  # a double click never creates two customers
+    except stripe.StripeError as exc:
+        raise _stripe_failure(exc, "customer_create") from exc
     org.stripe_customer_id = cust.id
     db.flush()
     return cust.id
@@ -44,6 +66,13 @@ def create_checkout(db: Session, ctx, plan_key: str) -> str:
     customer = ensure_customer(db, org, ctx.user.email)
     sub = db.scalar(select(Subscription).where(Subscription.organization_id == org.id))
     client = _client()
+    try:
+        return _checkout_url(client, org, customer, sub, plan, plan_key)
+    except stripe.StripeError as exc:
+        raise _stripe_failure(exc, "checkout") from exc
+
+
+def _checkout_url(client, org, customer, sub, plan, plan_key) -> str:
     if sub and sub.stripe_subscription_id and sub.status in ("active", "trialing", "past_due"):
         # Plan change on an existing subscription: hand off to the portal's update flow.
         session = client.v1.billing_portal.sessions.create(params={
@@ -64,8 +93,11 @@ def create_checkout(db: Session, ctx, plan_key: str) -> str:
 def create_portal(db: Session, ctx) -> str:
     org = ctx.workspace.organization
     customer = ensure_customer(db, org, ctx.user.email)
-    return _client().v1.billing_portal.sessions.create(
-        params={"customer": customer, "return_url": f"{settings.app_base_url}/app/billing"}).url
+    try:
+        return _client().v1.billing_portal.sessions.create(
+            params={"customer": customer, "return_url": f"{settings.app_base_url}/app/billing"}).url
+    except stripe.StripeError as exc:
+        raise _stripe_failure(exc, "portal") from exc
 
 
 def verify_webhook(payload: bytes, signature: str | None) -> stripe.Event:
@@ -124,10 +156,33 @@ def record_invoice(db: Session, obj: dict) -> None:
     inv.period_start, inv.period_end = _ts(obj.get("period_start")), _ts(obj.get("period_end"))
 
 
+def invoice_subscription_id(obj: dict) -> str | None:
+    """API versions from 2025-03-31 (basil) moved `invoice.subscription` to
+    `invoice.parent.subscription_details.subscription`; accept both."""
+    sub = obj.get("subscription")
+    if not sub:
+        sub = (((obj.get("parent") or {}).get("subscription_details")) or {}).get("subscription")
+    if isinstance(sub, dict):
+        sub = sub.get("id")
+    return sub
+
+
+def _latest_subscription(obj: dict) -> dict:
+    """Stripe does not guarantee event order, so an older `subscription.updated` can arrive after a newer one.
+    When the API is configured, sync from the subscription's current state instead of the event snapshot."""
+    if not settings.stripe_secret_key or not obj.get("id"):
+        return obj
+    try:
+        return _client().v1.subscriptions.retrieve(obj["id"]).to_dict()
+    except stripe.StripeError as exc:
+        # Raise so the webhook returns 5xx and Stripe redelivers, rather than syncing a possibly stale snapshot.
+        raise _stripe_failure(exc, "subscription_retrieve") from exc
+
+
 def handle_event(db: Session, event: dict) -> None:
     etype, obj = event["type"], event["data"]["object"]
     if etype in ("customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted"):
-        sync_subscription(db, obj)
+        sync_subscription(db, _latest_subscription(obj))
     elif etype == "checkout.session.completed" and obj.get("subscription"):
         org = _org_for(db, obj)
         if org and not org.stripe_customer_id:
@@ -138,7 +193,8 @@ def handle_event(db: Session, event: dict) -> None:
             pass
     elif etype.startswith("invoice."):
         record_invoice(db, obj)
-        if etype == "invoice.payment_failed" and obj.get("subscription"):
-            sub = db.scalar(select(Subscription).where(Subscription.stripe_subscription_id == obj["subscription"]))
-            if sub:
-                sub.status = "past_due"
+        sub_id = invoice_subscription_id(obj)
+        if etype == "invoice.payment_failed" and sub_id:
+            sub = db.scalar(select(Subscription).where(Subscription.stripe_subscription_id == sub_id))
+            if sub and sub.status in ("active", "trialing"):
+                sub.status = "past_due"  # the subscription.updated event that follows carries Stripe's final status

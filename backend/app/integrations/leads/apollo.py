@@ -52,30 +52,44 @@ class ApolloProvider(LeadProvider):
     label = "Apollo.io"
     required_credentials = ("api_key",)
 
-    def __init__(self, api_key: str, client: httpx.Client | None = None):
+    def __init__(self, api_key: str, client: httpx.Client | None = None, *, platform_key: bool = True):
         self.api_key = api_key
         self.client = client or httpx.Client(timeout=30)
+        self.platform_key = platform_key  # False: the workspace's own key (its failures are not platform alerts)
+
+    def _fail(self, message: str, kind: str, operation: str) -> ProviderError:
+        from app.services.monitoring import record_provider_failure
+
+        record_provider_failure("apollo", operation, kind if self.platform_key or kind == "transient" else "tenant")
+        return ProviderError(message)
 
     def _post(self, path: str, *, params=None, json=None) -> dict:
+        op = path.strip("/").replace("/", "_")
         for attempt in range(3):
             try:
                 r = self.client.post(f"{BASE}{path}", params=params, json=json,
                                      headers={"x-api-key": self.api_key, "Cache-Control": "no-cache"})
+            except httpx.TimeoutException as exc:
+                raise self._fail("Apollo timed out. Please try again.", "transient", op) from exc
             except httpx.HTTPError as exc:
-                raise ProviderError(f"Apollo unreachable: {exc}") from exc
-            if r.status_code == 429 and attempt < 2:
-                time.sleep(float(r.headers.get("retry-after", 2 ** attempt)))
+                raise self._fail(f"Apollo unreachable: {type(exc).__name__}", "transient", op) from exc
+            if r.status_code in (429, 502, 503, 504) and attempt < 2:
+                time.sleep(min(float(r.headers.get("retry-after", 2 ** attempt)), 30))
                 continue
             if r.status_code == 401:
-                raise ProviderError("Apollo rejected the API key")
+                raise self._fail("Apollo rejected the API key", "auth", op)
             if r.status_code == 403:
-                raise ProviderError("This Apollo key/plan is not permitted to use this endpoint")
+                raise self._fail("This Apollo key/plan is not permitted to use this endpoint", "config", op)
             if r.status_code == 422:
-                raise ProviderError(f"Apollo rejected the filters: {r.text[:300]}")
+                raise self._fail(f"Apollo rejected the filters: {r.text[:300]}", "rejected", op)
+            if r.status_code == 429:
+                raise self._fail("Apollo rate limit exceeded", "transient", op)
+            if r.status_code >= 500:
+                raise self._fail(f"Apollo error {r.status_code}", "transient", op)
             if r.status_code >= 400:
-                raise ProviderError(f"Apollo error {r.status_code}")
+                raise self._fail(f"Apollo error {r.status_code}", "rejected", op)
             return r.json()
-        raise ProviderError("Apollo rate limit exceeded")
+        raise self._fail("Apollo rate limit exceeded", "transient", op)
 
     def verify(self) -> None:
         self._post("/mixed_people/api_search", params={"per_page": 1, "page": 1})

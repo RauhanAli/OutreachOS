@@ -39,7 +39,9 @@ People Search and Enrichment.
 ## Web search for research — Brave or Tavily
 
 `BRAVE_SEARCH_API_KEY` (api.search.brave.com, a Web Search subscription token) and/or `TAVILY_API_KEY`
-(app.tavily.com). Research always reads the company's own website. Search adds news and third-party pages.
+(app.tavily.com). A failed search never fails research: it returns no results and is recorded for alerting. Brave
+reports an invalid key as HTTP 422 `SUBSCRIPTION_TOKEN_INVALID` (verified live), which is treated as an auth
+failure. Research always reads the company's own website. Search adds news and third-party pages.
 Every signal's quote is checked against the fetched page text, and unsupported signals are discarded.
 
 ## Sending email
@@ -88,8 +90,13 @@ Operators can suspend a domain (abuse, complaint spikes), which stops sending at
 `python -m app.cli domains suspend mail.acme.com --reason "complaint rate 0.6%"` (`unsuspend`, `refresh` and
 `list` also exist). Every change is written to the workspace's audit log.
 
-**SES IAM permissions:** `ses:SendRawEmail`, `ses:SendEmail`, `ses:CreateEmailIdentity`, `ses:GetEmailIdentity`,
-`ses:DeleteEmailIdentity`, `ses:PutEmailIdentityMailFromAttributes`.
+**SES IAM permissions:** use the least-privilege policy in
+[`deploy/aws/ses-iam-policy.json`](../deploy/aws/ses-iam-policy.json) (replace `REGION`, `ACCOUNT_ID`,
+`CONFIGURATION_SET_NAME`, `SNS_TOPIC_NAME`). It allows `ses:SendEmail`/`ses:SendRawEmail` only through your
+configuration set, identity create/get/delete and MAIL FROM, `ses:GetAccount` (live checks) and
+`sns:GetTopicAttributes` on your topic. It covers every SES call the code makes; it has **not yet been validated
+against a real AWS account** (run `aws accessanalyzer validate-policy` and the live checks with a role that has
+only this policy).
 
 Every send includes `List-Unsubscribe` (an HTTPS one-click link plus a mailto) and `List-Unsubscribe-Post`.
 The link is signed with `SECRET_KEY` and served at `API_BASE_URL/api/v1/public/unsubscribe/…`. Every message
@@ -178,9 +185,82 @@ Local testing: `stripe listen --forward-to localhost:8000/api/v1/webhooks/stripe
 
 | Tool | Variables | What you get |
 |---|---|---|
-| Sentry | `SENTRY_DSN` | Unhandled exceptions from the API and from Celery tasks |
-| OpenTelemetry | `OTEL_EXPORTER_OTLP_ENDPOINT` | Traces for FastAPI requests and SQLAlchemy queries (OTLP/HTTP); services `outreachos-api` and `outreachos-worker` |
+| Sentry | `SENTRY_DSN`, `SENTRY_TRACES_SAMPLE_RATE` (default 0.1) | Unhandled exceptions from the API and Celery tasks, beat-schedule check-ins (Sentry Crons), one issue per alert. Authorization, cookie, API-key and webhook-signature headers are scrubbed. Release from `GIT_SHA` / `RAILWAY_GIT_COMMIT_SHA` / `VERCEL_GIT_COMMIT_SHA`. |
+| OpenTelemetry | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME` | Traces (OTLP/HTTP) for FastAPI requests, Celery tasks, SQLAlchemy queries and every outbound provider call (httpx: Anthropic, Apollo, Resend, Stripe, search; botocore: SES/SNS). Services `outreachos-api` and `outreachos-worker`. |
+| Alerts | `ALERT_WEBHOOK_URL` and `ALERT_*` thresholds | See DEPLOYMENT.md → Monitoring and alerting |
 | Langfuse | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` | One generation per agent call, with prompt version, usage and output |
-| Logs | `LOG_LEVEL`, `LOG_JSON` | Structured logs with request ids |
+| Logs | `LOG_LEVEL`, `LOG_JSON` | Structured logs with request ids; `provider_failure`, `task_failed`, `alert` events |
 
 All of these are best-effort: if they fail, the request still succeeds.
+
+## Live integration testing
+
+Mocked tests prove our code handles each documented response. Only a real request proves the integration works.
+`backend/app/live` runs real requests through the application's own adapters and records the outcome, with secrets
+redacted, in `docs/live-results/<timestamp>-<label>.json` so it can be committed as evidence.
+
+```bash
+cd backend
+python -m app.live --list                       # every check, and which ones cost money
+python -m app.live                              # all providers with credentials; free checks only
+python -m app.live anthropic apollo --spend     # also checks that cost money/credits (one AI call pair, one search)
+```
+
+Rules the harness enforces:
+
+- A provider without credentials is `not_run`, never `passed`. A success-path check only passes after a real
+  request succeeds.
+- Spending checks need `--spend`. Stripe checks refuse any key that isn't `sk_test_`/`rk_test_`.
+- Invalid-credential checks use a deliberately bogus key against the real API, and timeout checks use a real,
+  deliberately too short client timeout. Rate limits are **not** provoked and outages can't be induced; those
+  paths are covered by `tests/test_provider_failure_modes.py`.
+- No check emails anyone. Mail is only sent by the explicit `domain send` command, and only to provider test
+  mailboxes (`*@resend.dev`, `*@simulator.amazonses.com`) or addresses in `LIVE_TEST_RECIPIENTS` (your own
+  inboxes).
+
+| Provider | Checks |
+|---|---|
+| Anthropic | key + model reachable (records rate-limit headers); real 401 mapped to a credentials error without retry; real timeout mapped; `--spend`: two real reply classifications through `run_agent`, checking output validation, request ids and that recorded cost ≥ the published-rate floor |
+| Apollo | `/auth/health`; real 401; real timeout; `--spend`: one People API Search (no enrichment credits) |
+| Resend | full-access key lists domains; real 401 → `auth`; real timeout → transient |
+| SES | `GetAccount` (sandbox/production access, quota, enforcement status); real invalid credentials → `auth`; real timeout; SNS topic exists and has a confirmed subscription |
+| Stripe | test-mode key; configured prices exist, active, recurring; webhook endpoint registered with the needed events; real 401; **subscription lifecycle** (below); hosted Checkout is a manual step |
+| Search | `--spend`: one query; invalid platform key → no results, recorded as `auth` |
+
+### Sending-domain checklist (B3)
+
+Use a domain you control and can publish DNS for (a dedicated test subdomain is ideal). The harness creates two
+workspaces in a dedicated organisation ("LiveCheck A" owns the domain, "LiveCheck B" is the attacker).
+
+```bash
+P=resend   # or ses; EMAIL_TRANSPORT and that provider's credentials must be set
+D=lc.yourdomain.com
+python -m app.live domain register     --provider $P --domain $D   # prints the DNS records to publish
+python -m app.live domain status       --provider $P --domain $D   # repeat until verified
+python -m app.live domain send         --provider $P --domain $D --to delivered@resend.dev   # or success@simulator.amazonses.com
+python -m app.live domain send         --provider $P --domain $D --to bounced@resend.dev     # bounce@simulator.amazonses.com
+python -m app.live domain send         --provider $P --domain $D --to complained@resend.dev  # complaint@simulator.amazonses.com
+python -m app.live domain events       --provider $P                # needs the webhook endpoint public (e.g. a tunnel)
+python -m app.live domain cross-tenant --provider $P --domain $D   # B forces A's domain; transport must never be called
+python -m app.live domain suspend      --provider $P --domain $D
+python -m app.live domain subdomain    --provider $P --domain $D   # SES: also records whether inheritance is reported
+python -m app.live domain duplicate    --provider $P --domain <a domain registered in ANOTHER account>
+python -m app.live domain remove       --provider $P --domain $D   # confirms the identity is gone at the provider
+```
+
+For SES, also confirm `SentLast24Hours` did not increase from the cross-tenant step (the harness prints before
+and after values; the counter is eventually consistent) and that the bounce/complaint events arrived through SNS
+with a verified signature from the pinned topic.
+
+### Stripe lifecycle (test mode)
+
+`python -m app.live stripe` with `STRIPE_SECRET_KEY=sk_test_…`, `STRIPE_PRICE_STARTER` and `STRIPE_PRICE_GROWTH`
+set. On a Stripe test clock: subscribe with card 4242 → upgrade (prorated) → downgrade → switch to a failing
+card → advance past renewal (payment fails, `past_due`) → cancel. Every real event Stripe emitted is then signed
+with the webhook secret and fed through `verify_webhook` + `handle_event`, then replayed a second time to prove
+duplicates are ignored, and the resulting subscription status, plan and invoice history are checked. The test
+clock (and its customer) is deleted afterwards.
+
+Hosted Checkout needs a browser: in the app (test mode) go to Billing → choose a plan → pay with
+`4242 4242 4242 4242`; then confirm the plan in the app and the `checkout.session.completed` delivery in the Stripe
+dashboard. For the webhook leg locally: `stripe listen --forward-to localhost:8000/api/v1/webhooks/stripe`.

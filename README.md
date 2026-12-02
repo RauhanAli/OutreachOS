@@ -3,6 +3,10 @@
 An AI SDR workspace that helps a team go from "here's our website" to booked meetings, with a human in
 the loop at every step that matters.
 
+> **Status: not production-ready.** Everything below is implemented and covered by automated tests, but no
+> provider integration has yet completed a successful live request, and CI has not yet run on GitHub. See
+> [docs/STATUS.md](docs/STATUS.md) for what is verified and how.
+
 1. **Understand the business.** Claude reads your website and drafts a business profile, which you edit and approve.
 2. **Define who to sell to.** It generates ideal customer profiles, and you approve the ones to use.
 3. **Find leads.** Leads come from a licensed data provider (Apollo). Leads are never invented, and guessed emails are never shown as verified or sent to.
@@ -70,8 +74,8 @@ docker compose --profile full up --build    # web :3000, api :8000
 ## Tests
 
 ```bash
-# Backend: needs the compose Postgres and Redis running
-cd backend && ruff check app tests evals && pytest
+# Backend: needs the compose Postgres and Redis running (includes migration validation)
+cd backend && ruff check . && pytest
 
 # Agent evals: simulator by default; with ANTHROPIC_API_KEY set they run against the live model (costs tokens)
 python -m evals.run                    # all suites
@@ -85,6 +89,23 @@ npm run build
 npm run test:e2e                       # Playwright; needs API, worker and `npm start` running, plus Chrome
 ```
 
+GitHub Actions (`.github/workflows/ci.yml`) runs the lint, test, migration, build and security checks on every pull
+request; production deploys only happen after it passes (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) → CI/CD).
+
+### Live integration checks
+
+Automated tests mock every provider. To check a real provider, put **test** credentials in `backend/.env` and run:
+
+```bash
+cd backend
+python -m app.live                 # free checks for every provider with credentials
+python -m app.live --spend         # also checks that cost money or credits
+python -m app.live domain --help   # sending-domain verification (Resend/SES), sends only to test inboxes
+```
+
+Results are written to `docs/live-results/` as evidence. Details in
+[docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) → Live integration testing.
+
 ## Repository layout
 
 ```
@@ -95,6 +116,7 @@ backend/
   app/integrations/    Apollo, search, email transports, IMAP
   app/models/          SQLAlchemy models
   app/workers/         Celery app and tasks
+  app/live/            Live integration checks against real provider APIs (python -m app.live)
   alembic/             Migrations
   tests/               pytest, including tenant isolation
   evals/               Agent eval datasets and runner
@@ -103,7 +125,9 @@ frontend/
   src/components/      UI kit (shadcn), app shell, feature components
   src/lib/             API client, session, types, formatting
   e2e/                 Playwright journey tests
-docs/                  Product and engineering docs
+deploy/aws/            Least-privilege IAM policy for SES
+docs/                  Product and engineering docs; docs/live-results/ holds live-check evidence
+.github/               CI, deploy and Dependabot configuration
 ```
 
 ## Documentation
@@ -113,7 +137,7 @@ docs/                  Product and engineering docs
 | [PRD](docs/PRD.md) | Product requirements, personas, journey, guardrails |
 | [Architecture](docs/ARCHITECTURE.md) | Components, agents, request and job flows, security model |
 | [Database](docs/DATABASE.md) | Tables, tenancy rules, data-honesty columns, migrations, data rights |
-| [Deployment](docs/DEPLOYMENT.md) | Vercel + Railway + Neon + Redis, environment variables, webhooks, release checklist |
-| [Integrations](docs/INTEGRATIONS.md) | Getting and configuring each provider credential |
-| [Status](docs/STATUS.md) | What is verified, what is only mocked, known limitations |
+| [Deployment](docs/DEPLOYMENT.md) | Vercel + Railway + Neon + Redis, environment variables, webhooks, CI/CD, monitoring and alerting, release checklist |
+| [Integrations](docs/INTEGRATIONS.md) | Getting and configuring each provider credential; running live integration checks |
+| [Status](docs/STATUS.md) | Implemented / tested / live-tested / production-verified status for every integration, known limitations |
 | [Audit](docs/AUDIT.md) | Pre-launch technical audit: feature status, production blockers, remediation plan |

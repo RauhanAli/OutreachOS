@@ -444,6 +444,9 @@ def _send(db: Session, ws, campaign, enr, contact, msg, transport, now) -> str:
         result = transport.send(build_outbound(ws, campaign, msg, previous))
     except TransportError as exc:
         log.warning("send_failed", message_id=str(msg.id), error=str(exc), permanent=exc.permanent)
+        from app.services.monitoring import record_provider_failure
+
+        record_provider_failure(transport.name, "send", exc.kind)
         if exc.permanent or msg.attempts >= 5:
             msg.status, msg.error = MessageStatus.failed.value, str(exc)[:500]
             db.add(EmailEvent(workspace_id=ws.id, message_id=msg.id, type="failed", provider=transport.name,

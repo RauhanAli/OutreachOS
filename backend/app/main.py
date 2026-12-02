@@ -47,7 +47,7 @@ async def request_context(request: Request, call_next):
     response.headers["x-content-type-options"] = "nosniff"
     response.headers["referrer-policy"] = "strict-origin-when-cross-origin"
     response.headers["x-frame-options"] = "DENY"
-    if request.url.path not in ("/healthz", "/readyz"):
+    if not request.url.path.startswith(("/healthz", "/readyz")):
         log.info("request", status=response.status_code, ms=round((time.perf_counter() - start) * 1000, 1))
     return response
 
@@ -70,6 +70,18 @@ def healthz():
     return {"status": "ok"}
 
 
+@app.get("/healthz/worker", include_in_schema=False)
+def healthz_worker():
+    """For an external uptime check: 503 when no worker has run the monitor task recently (beat or worker down).
+    Kept out of /readyz so a worker outage doesn't take the API out of the load balancer."""
+    from app.services.monitoring import heartbeat_age
+
+    age = heartbeat_age("worker")
+    ok = age is not None and age <= settings.worker_heartbeat_max_age_seconds
+    return JSONResponse(status_code=200 if ok else 503,
+                        content={"status": "ok" if ok else "stale", "last_heartbeat_seconds": None if age is None else round(age)})
+
+
 @app.get("/readyz", include_in_schema=False)
 def readyz():
     checks = {}
@@ -85,7 +97,10 @@ def readyz():
     except Exception as exc:  # noqa: BLE001
         checks["redis"] = f"error: {type(exc).__name__}"
     ok = all(v == "ok" for v in checks.values())
-    return JSONResponse(status_code=200 if ok else 503, content={"status": "ok" if ok else "degraded", **checks})
+    from app.services.monitoring import db_pool_status
+
+    return JSONResponse(status_code=200 if ok else 503,
+                        content={"status": "ok" if ok else "degraded", **checks, "db_pool": db_pool_status()})
 
 
 app.include_router(api_router, prefix="/api/v1")

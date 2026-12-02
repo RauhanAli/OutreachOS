@@ -76,6 +76,26 @@ class Settings(BaseSettings):
     sentry_dsn: str | None = None
     otel_exporter_otlp_endpoint: str | None = None
     log_level: str = "INFO"
+    otel_service_name: str | None = None  # defaults to outreachos-api / outreachos-worker
+    sentry_traces_sample_rate: float = 0.1
+
+    # Alerting (services/monitoring.py). Alerts go to logs, Sentry (if configured) and this webhook (Slack-compatible).
+    alert_webhook_url: str | None = None
+    alert_cooldown_minutes: int = 60
+    alert_provider_error_threshold: int = 3  # actionable (auth/rejected) provider failures per ~hour
+    alert_provider_transient_threshold: int = 20
+    alert_task_failure_threshold: int = 5
+    alert_job_failure_threshold: int = 5
+    alert_queue_backlog: int = 500  # pending Celery tasks before a "workers are behind" alert
+    alert_min_sends_for_rate: int = 100  # don't compute bounce/complaint rates on tiny samples
+    alert_bounce_rate_warning: float = 0.03
+    alert_bounce_rate_critical: float = 0.05
+    alert_complaint_rate_warning: float = 0.001
+    alert_complaint_rate_critical: float = 0.003
+    alert_ai_daily_budget_usd: float = 0.0  # 0 disables the spend alert
+    alert_ai_failure_rate: float = 0.2
+    alert_db_latency_ms: int = 500
+    worker_heartbeat_max_age_seconds: int = 900
     log_json: bool = True
 
     @property

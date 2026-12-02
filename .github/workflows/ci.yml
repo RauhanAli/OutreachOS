@@ -1,0 +1,167 @@
+# CI for every pull request and every push to main (B7).
+#
+# Branch protection on `main` should require the single `ci-gate` check (Settings → Branches → Require status
+# checks). It passes only when every job below passed, so new jobs are covered without editing the rule.
+# Deployment is gated on this workflow too: see .github/workflows/deploy.yml and docs/DEPLOYMENT.md §CI/CD.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "20"
+
+jobs:
+  backend-lint:
+    name: Backend lint (ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: backend/pyproject.toml }
+      - run: pip install "ruff>=0.6"
+      # Includes the flake8-bandit (S) security rules configured in pyproject.toml.
+      - run: ruff check --output-format=github .
+
+  backend-tests:
+    name: Backend unit and integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults: { run: { working-directory: backend } }
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: outreachos, POSTGRES_PASSWORD: outreachos, POSTGRES_DB: outreachos_test }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U outreachos" --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://outreachos:outreachos@localhost:5432/outreachos_test
+      TEST_REDIS_URL: redis://localhost:6379/15
+      REDIS_URL: redis://localhost:6379/15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: backend/pyproject.toml }
+      - run: pip install -e ".[dev]"
+      # No provider credentials exist in CI: every external API is mocked (respx / stubs). Live checks are
+      # `python -m app.live`, run by a person with test credentials; they are never part of CI.
+      - run: pytest --ignore=tests/test_migrations.py --cov=app --cov-report=term-missing:skip-covered
+
+  migrations:
+    name: Database migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults: { run: { working-directory: backend } }
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: outreachos, POSTGRES_PASSWORD: outreachos, POSTGRES_DB: outreachos_test }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U outreachos" --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://outreachos:outreachos@localhost:5432/outreachos_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: backend/pyproject.toml }
+      - run: pip install -e ".[dev]"
+      # Single head; fresh `upgrade head` matches the models exactly; full downgrade + re-upgrade works.
+      - run: pytest tests/test_migrations.py -o addopts="" -v
+      # The exact command production runs on start (backend/Dockerfile), against an empty database.
+      - name: alembic upgrade head (as deployed)
+        run: alembic upgrade head && alembic current
+      - name: Render migration SQL for review
+        run: alembic upgrade base:head --sql > migrations.sql && wc -l migrations.sql
+
+  frontend:
+    name: Frontend typecheck, lint, unit tests, production build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults: { run: { working-directory: frontend } }
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      BACKEND_URL: http://localhost:8000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}", cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint -- --max-warnings=20
+      - run: npm test
+      - run: npm run build
+
+  docker:
+    name: Production images build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API/worker image
+        run: docker build -t outreachos-backend:ci backend
+      - name: API image boots with production guards
+        # Production settings must refuse to start without real secrets (config.py _production_guards).
+        run: |
+          if docker run --rm -e APP_ENV=production outreachos-backend:ci python -c "import app.main" 2>err.txt; then
+            echo "API started in production mode without SECRET_KEY/ENCRYPTION_KEY"; exit 1
+          fi
+          grep -q "must be set in production" err.txt
+      - name: Build web image
+        run: docker build --build-arg BACKEND_URL=http://api:8000 -t outreachos-web:ci frontend
+
+  security:
+    name: Security and dependency checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: backend/pyproject.toml }
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}", cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - name: Python dependency vulnerabilities (pip-audit)
+        working-directory: backend
+        run: |
+          python -m venv /tmp/audit && /tmp/audit/bin/pip install -q . "pip-audit>=2.7"
+          /tmp/audit/bin/pip-audit --skip-editable --progress-spinner off
+      - name: npm dependency vulnerabilities (runtime deps, high+)
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=high
+      - name: Secret scan (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Free for personal accounts; a repo owned by a GitHub organization needs GITLEAKS_LICENSE.
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+
+  ci-gate:
+    name: ci-gate
+    if: always()
+    needs: [backend-lint, backend-tests, migrations, frontend, docker, security]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All required jobs passed
+        run: |
+          echo '${{ toJSON(needs) }}' | python3 -c '
+          import json, sys
+          bad = {k: v["result"] for k, v in json.load(sys.stdin).items() if v["result"] != "success"}
+          print("failed or skipped:", bad) if bad else print("all jobs passed")
+          sys.exit(1 if bad else 0)'

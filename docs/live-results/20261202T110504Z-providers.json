@@ -1,0 +1,24 @@
+{
+  "generated_at": "20261202T110504Z",
+  "app_env": "development",
+  "results": [
+    {
+      "provider": "search",
+      "check": "query",
+      "status": "not_run",
+      "detail": "Costs money or credits: re-run with --spend.",
+      "evidence": {},
+      "ms": null,
+      "at": "2026-12-02T11:05:03+00:00"
+    },
+    {
+      "provider": "search",
+      "check": "invalid_credentials_mapped",
+      "status": "passed",
+      "detail": "brave: invalid platform key \u2192 empty result, recorded as kind=auth",
+      "evidence": {},
+      "ms": 1865,
+      "at": "2026-12-02T11:05:04+00:00"
+    }
+  ]
+}

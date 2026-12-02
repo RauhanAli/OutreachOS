@@ -206,6 +206,15 @@ def workspace_exists(db, ws_id) -> bool:
     return db.get(Workspace, ws_id) is not None
 
 
+@celery_app.task(name="app.workers.tasks.monitor")
+def monitor() -> dict:
+    """Heartbeat + alert evaluation (services/monitoring.py)."""
+    from app.services.monitoring import run_checks
+
+    with SessionLocal() as db:
+        return run_checks(db)
+
+
 @celery_app.task(name="app.workers.tasks.refresh_sending_domains")
 def refresh_sending_domains() -> dict:
     """Poll the provider for pending domains (and re-check verified ones every 6 h, so removed DNS records stop sends)."""

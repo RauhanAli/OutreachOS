@@ -1,0 +1,72 @@
+# Production deploy, gated on CI (B7). Runs only after the CI workflow finished *successfully* for a push to main,
+# and deploys exactly the commit CI tested.
+#
+# - API + worker (Railway): Railway deploys from GitHub itself. Turn on "Wait for CI" in each Railway service's
+#   settings so Railway skips any commit whose GitHub checks failed. This workflow then smoke-tests the result.
+# - Web (Vercel): Vercel cannot wait for GitHub checks, so git-triggered production deploys are disabled in
+#   frontend/vercel.json and this workflow deploys instead. Needs repo secrets VERCEL_TOKEN, VERCEL_ORG_ID,
+#   VERCEL_PROJECT_ID. Preview deploys for PRs still come from Vercel's git integration.
+#
+# Optional repo variables: PRODUCTION_API_URL (e.g. https://api.example.com) enables the post-deploy smoke test.
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  web:
+    name: Deploy web (Vercel)
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - name: Require Vercel credentials
+        run: |
+          if [ -z "$VERCEL_TOKEN" ] || [ -z "$VERCEL_ORG_ID" ] || [ -z "$VERCEL_PROJECT_ID" ]; then
+            echo "::error::VERCEL_TOKEN / VERCEL_ORG_ID / VERCEL_PROJECT_ID are not set; the web app was NOT deployed."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with: { ref: "${{ github.event.workflow_run.head_sha }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - name: Build and deploy the CI-tested commit
+        working-directory: frontend
+        run: |
+          npx --yes vercel@latest pull --yes --environment=production --token="$VERCEL_TOKEN"
+          npx --yes vercel@latest build --prod --token="$VERCEL_TOKEN"
+          npx --yes vercel@latest deploy --prebuilt --prod --token="$VERCEL_TOKEN"
+
+  smoke:
+    name: Post-deploy smoke test
+    needs: [web]
+    if: always() && github.event.workflow_run.conclusion == 'success' && vars.PRODUCTION_API_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: API ready and worker heartbeat fresh
+        env: { API: "${{ vars.PRODUCTION_API_URL }}" }
+        run: |
+          # Railway deploys in parallel with this workflow; give it time to roll out.
+          for i in $(seq 1 30); do
+            if curl -fsS "$API/readyz"; then break; fi
+            [ "$i" = 30 ] && { echo "::error::/readyz not healthy after deploy"; exit 1; }
+            sleep 20
+          done
+          echo
+          curl -fsS "$API/healthz/worker" || { echo "::error::worker heartbeat stale (beat or worker down)"; exit 1; }

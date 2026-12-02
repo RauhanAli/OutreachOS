@@ -1,0 +1,43 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SendThroughConfigurationSet",
+      "Effect": "Allow",
+      "Action": ["ses:SendEmail", "ses:SendRawEmail"],
+      "Resource": [
+        "arn:aws:ses:REGION:ACCOUNT_ID:identity/*",
+        "arn:aws:ses:REGION:ACCOUNT_ID:configuration-set/CONFIGURATION_SET_NAME"
+      ]
+    },
+    {
+      "Sid": "ManageTenantDomainIdentities",
+      "Effect": "Allow",
+      "Action": [
+        "ses:CreateEmailIdentity",
+        "ses:GetEmailIdentity",
+        "ses:DeleteEmailIdentity",
+        "ses:PutEmailIdentityMailFromAttributes"
+      ],
+      "Resource": "arn:aws:ses:REGION:ACCOUNT_ID:identity/*"
+    },
+    {
+      "Sid": "AttachConfigurationSetToNewIdentities",
+      "Effect": "Allow",
+      "Action": ["ses:CreateEmailIdentity"],
+      "Resource": "arn:aws:ses:REGION:ACCOUNT_ID:configuration-set/CONFIGURATION_SET_NAME"
+    },
+    {
+      "Sid": "AccountHealthForMonitoringAndLiveChecks",
+      "Effect": "Allow",
+      "Action": ["ses:GetAccount"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "LiveCheckTopicInspection",
+      "Effect": "Allow",
+      "Action": ["sns:GetTopicAttributes"],
+      "Resource": "arn:aws:sns:REGION:ACCOUNT_ID:SNS_TOPIC_NAME"
+    }
+  ]
+}

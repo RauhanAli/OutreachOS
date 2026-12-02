@@ -17,11 +17,13 @@ from app.core.config import settings
 
 
 class DomainProviderError(Exception):
-    """`transient` errors (timeouts, 429, 5xx) leave the stored verification status untouched; others are reported."""
+    """`transient` errors (timeouts, 429, 5xx) leave the stored verification status untouched; others are reported.
+    `kind` classifies the failure for callers and monitoring: auth | duplicate | not_found | transient | rejected."""
 
-    def __init__(self, message: str, *, transient: bool = False, not_found: bool = False):
+    def __init__(self, message: str, *, transient: bool = False, not_found: bool = False, kind: str | None = None):
         super().__init__(message)
         self.message, self.transient, self.not_found = message, transient, not_found
+        self.kind = kind or ("transient" if transient else "not_found" if not_found else "rejected")
 
 
 @dataclass
@@ -78,32 +80,53 @@ class ResendDomains(DomainProvider):
         self.api_key = api_key
         self.client = client or httpx.Client(timeout=20)
 
+    # Error `name`s that mean the key itself is the problem (https://resend.com/docs/api-reference/errors).
+    AUTH_ERRORS = {"missing_api_key", "restricted_api_key", "suspended_api_key", "invalid_permission", "invalid_api_key"}
+
     def _call(self, method: str, path: str, json: dict | None = None) -> dict:
         try:
             r = self.client.request(method, f"{self.BASE}{path}", json=json,
                                     headers={"Authorization": f"Bearer {self.api_key}"})
         except httpx.HTTPError as exc:
             raise DomainProviderError(f"Resend unreachable: {type(exc).__name__}", transient=True) from exc
-        if r.status_code == 429 or r.status_code >= 500:
-            raise DomainProviderError(f"Resend temporarily unavailable ({r.status_code})", transient=True)
-        if r.status_code in (401, 403):
-            raise DomainProviderError("Resend rejected the API key. Managing domains needs a full-access key.")
-        if r.status_code == 404:
-            raise DomainProviderError("The domain no longer exists at Resend.", not_found=True)
-        if r.status_code >= 400:
-            try:
-                msg = (r.json() or {}).get("message") or r.text
-            except ValueError:
-                msg = r.text
-            raise DomainProviderError(f"Resend refused the request: {str(msg)[:200]}")
-        return r.json() if r.content else {}
+        if r.status_code < 400:
+            return r.json() if r.content else {}
+        raise self.classify(r.status_code, r)
+
+    @classmethod
+    def classify(cls, status: int, r: httpx.Response) -> DomainProviderError:
+        """Map a Resend error to a DomainProviderError by its `name`, not only its HTTP status: Resend returns 403
+        both for a bad key and for "domain already registered to another account" (validation_error)."""
+        try:
+            body = r.json() or {}
+        except ValueError:
+            body = {}
+        name = str(body.get("name") or "").lower()
+        msg = str(body.get("message") or r.text or "")[:200]
+        if status == 429 or status >= 500:
+            return DomainProviderError(f"Resend temporarily unavailable ({status} {name})".strip(), transient=True)
+        if name == "restricted_api_key" and status == 401:
+            return DomainProviderError("This Resend API key can only send email. Managing domains needs a "
+                                       "full-access key.", kind="auth")
+        if status == 401 or name in cls.AUTH_ERRORS or (name == "validation_error" and "api key" in msg.lower()):
+            return DomainProviderError("Resend rejected the API key. Managing domains needs an active full-access key.",
+                                       kind="auth")
+        if status == 404:
+            return DomainProviderError("The domain no longer exists at Resend.", not_found=True)
+        if name == "validation_error" and "already" in msg.lower():
+            # Registered in another Resend account, or already in ours outside OutreachOS. Never adopt it.
+            return DomainProviderError("This domain is already registered with the email provider. If you own it, "
+                                       "contact support.", kind="duplicate")
+        return DomainProviderError(f"Resend refused the request: {msg}")
 
     @staticmethod
     def _state(data: dict) -> DomainState:
         status = str(data.get("status") or "unknown").lower()
         records = [{"purpose": rec.get("record"), "type": rec.get("type"), "name": rec.get("name"),
                     "value": rec.get("value"), "priority": rec.get("priority"), "status": rec.get("status"),
-                    "required": True} for rec in data.get("records") or []]
+                    # Open/click tracking CNAME: not needed to send (and we don't track opens or clicks).
+                    "required": str(rec.get("record") or "").lower() != "tracking"}
+                   for rec in data.get("records") or []]
         # Only an explicit "verified" counts. Any other or unknown status (pending, not_started, temporary_failure,
         # partially verified...) is treated as not sendable.
         return DomainState(identity_id=data["id"], provider_status=status, verified=status == "verified",
@@ -138,6 +161,8 @@ class SESDomains(DomainProvider):
     MAIL_FROM_LABEL = "bounce"
     TRANSIENT = {"TooManyRequestsException", "ConcurrentModificationException", "ThrottlingException",
                  "InternalFailure", "ServiceUnavailable"}
+    AUTH = {"AccessDenied", "AccessDeniedException", "UnrecognizedClientException", "InvalidClientTokenId",
+            "SignatureDoesNotMatch", "ExpiredToken", "ExpiredTokenException"}
 
     def __init__(self, region: str, client=None):
         if client is None:
@@ -158,8 +183,11 @@ class SESDomains(DomainProvider):
             if code == "AlreadyExistsException":
                 # Never adopt an identity we didn't create in this request: it may be verified already, which would
                 # hand this workspace a domain whose DNS it never proved it controls.
-                raise DomainProviderError("This domain already exists in the SES account. Contact support.") from exc
+                raise DomainProviderError("This domain already exists in the SES account. Contact support.",
+                                          kind="duplicate") from exc
             transient = code in self.TRANSIENT or exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0) >= 500
+            if code in self.AUTH:
+                raise DomainProviderError(f"AWS rejected the credentials or IAM policy ({code}).", kind="auth") from exc
             raise DomainProviderError(f"SES error {code}", transient=transient) from exc
         except BotoCoreError as exc:
             raise DomainProviderError(f"SES unreachable: {type(exc).__name__}", transient=True) from exc

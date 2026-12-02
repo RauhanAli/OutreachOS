@@ -36,9 +36,13 @@ class SendResult:
 
 
 class TransportError(Exception):
-    def __init__(self, message: str, *, permanent: bool = False):
+    """`permanent`: retrying the same message won't help. `kind` (for monitoring): auth | config | rejected |
+    transient."""
+
+    def __init__(self, message: str, *, permanent: bool = False, kind: str | None = None):
         super().__init__(message)
         self.permanent = permanent
+        self.kind = kind or ("rejected" if permanent else "transient")
 
 
 class Transport:
@@ -82,8 +86,13 @@ class ResendTransport(Transport):
         except httpx.HTTPError as exc:
             raise TransportError(f"Resend unreachable: {exc}") from exc
         if resp.status_code >= 400:
-            permanent = resp.status_code in (400, 401, 403, 422)
-            raise TransportError(f"Resend error {resp.status_code}: {resp.text[:300]}", permanent=permanent)
+            from app.integrations.email.domains import ResendDomains
+
+            classified = ResendDomains.classify(resp.status_code, resp)
+            kind = "auth" if classified.kind == "auth" else "transient" if classified.transient else "rejected"
+            # Auth failures are platform-wide and fixable: keep the message retryable rather than failing it.
+            permanent = kind == "rejected" and resp.status_code in (400, 403, 422)
+            raise TransportError(f"Resend error {resp.status_code}: {resp.text[:300]}", permanent=permanent, kind=kind)
         return SendResult(provider_message_id=resp.json()["id"], transport=self.name)
 
 
@@ -115,6 +124,11 @@ class SESTransport(Transport):
             resp = self.client.send_email(**kwargs)
         except ClientError as exc:
             code = exc.response.get("Error", {}).get("Code", "")
+            if code in ("AccessDenied", "AccessDeniedException", "UnrecognizedClientException", "InvalidClientTokenId",
+                        "SignatureDoesNotMatch", "ExpiredToken", "ExpiredTokenException"):
+                raise TransportError(f"SES error {code}", kind="auth") from exc
+            if code in ("AccountSendingPausedException", "SendingPausedException"):
+                raise TransportError(f"SES error {code}: sending is paused for the account", kind="config") from exc
             raise TransportError(f"SES error {code}", permanent=code in ("MessageRejected", "BadRequestException")) from exc
         except BotoCoreError as exc:
             raise TransportError(f"SES unreachable: {exc}") from exc
@@ -124,7 +138,7 @@ class SESTransport(Transport):
 def get_transport() -> Transport:
     if settings.email_transport == "resend":
         if not settings.resend_api_key:
-            raise TransportError("RESEND_API_KEY is not configured", permanent=True)
+            raise TransportError("RESEND_API_KEY is not configured", permanent=True, kind="config")
         return ResendTransport(settings.resend_api_key)
     if settings.email_transport == "ses":
         return SESTransport(settings.aws_region, settings.ses_configuration_set)

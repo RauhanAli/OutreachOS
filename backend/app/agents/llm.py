@@ -181,6 +181,7 @@ def run_agent(
     messages: list[dict] = [{"role": "user", "content": user_msg}]
     schema = output_schema(spec.output_model)
     last_error = ""
+    failure_kind: str | None = None  # provider failures only (not refusals or output validation)
     for attempt in range(1, 3):
         run.attempts = attempt
         try:
@@ -196,18 +197,23 @@ def run_agent(
             )
         except anthropic.BadRequestError as exc:
             last_error = f"Bad request: {exc.message}"
+            failure_kind = "rejected"
             break
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
             last_error = f"Anthropic credentials rejected: {exc.message}"
+            failure_kind = "auth"
             break
         except anthropic.RateLimitError:
             last_error = "Rate limited by Anthropic after retries"
+            failure_kind = "transient"
             break
         except (anthropic.APIConnectionError, anthropic.APITimeoutError):
             last_error = "Could not reach Anthropic (timeout/connection)"
+            failure_kind = "transient"
             break
         except anthropic.APIStatusError as exc:
             last_error = f"Anthropic error {exc.status_code}"
+            failure_kind = "transient" if exc.status_code >= 500 else "rejected"
             break
 
         run.request_id = getattr(response, "_request_id", None)
@@ -238,6 +244,10 @@ def run_agent(
         return AgentResult(output=output, run=run, simulated=False)
 
     _finish(run, started, None, "failed", last_error)
+    if failure_kind:
+        from app.services.monitoring import record_provider_failure
+
+        record_provider_failure("anthropic", "messages", failure_kind)
     _langfuse_log(spec, run, user_msg, None)
     log.warning("agent_failed", agent=spec.name, error=last_error, run_id=str(run.id))
     raise AgentError(f"{spec.name} failed: {last_error}", details={"agent_run_id": str(run.id)})

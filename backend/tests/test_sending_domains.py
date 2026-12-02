@@ -134,9 +134,49 @@ def test_registration_provider_failure_leaves_no_claim(client, user_a, db, resen
     r = client.post("/api/v1/sending-domains", json={"domain": "acme.io"})
     assert r.status_code == 400 and r.json()["detail"]["code"] == "provider_unavailable"
     assert db.query(SendingDomain).count() == 0
-    resend.post(f"{RESEND}/domains").mock(return_value=httpx.Response(401, json={"message": "nope"}))
+    resend.post(f"{RESEND}/domains").mock(return_value=httpx.Response(401, json={"name": "missing_api_key", "message": "nope"}))
     r = client.post("/api/v1/sending-domains", json={"domain": "acme.io"})
-    assert "full-access" in r.json()["detail"]["message"]
+    # Platform credential problem: the customer gets a neutral message, operators get the details in logs/alerts.
+    assert r.json()["detail"]["code"] == "provider_misconfigured" and "key" not in r.json()["detail"]["message"].lower()
+    assert db.query(SendingDomain).count() == 0
+
+
+@pytest.mark.parametrize("status,body,kind", [
+    (403, {"name": "validation_error", "message": "The domain acme.io is already registered to another account."}, "duplicate"),
+    (403, {"name": "restricted_api_key", "message": "This API key is restricted to only send emails"}, "auth"),
+    (401, {"name": "restricted_api_key", "message": "restricted"}, "auth"),
+    (403, {"name": "suspended_api_key", "message": "suspended"}, "auth"),
+    (400, {"name": "validation_error", "message": "API key is invalid"}, "auth"),
+    (403, {"name": "invalid_permission", "message": "scopes"}, "auth"),
+    (503, {"name": "dns_lookup_failed", "message": "retry"}, "transient"),
+    (429, {"name": "rate_limit_exceeded", "message": "slow down"}, "transient"),
+    (422, {"name": "missing_required_field", "message": "name"}, "rejected"),
+])
+def test_resend_errors_classified_by_name_not_status(status, body, kind):
+    from app.integrations.email.domains import ResendDomains
+
+    err = ResendDomains.classify(status, httpx.Response(status, json=body))
+    assert err.kind == kind, (status, body)
+
+
+def test_resend_duplicate_domain_is_409_not_a_key_error(client, user_a, db, resend):
+    resend.post(f"{RESEND}/domains").mock(return_value=httpx.Response(403, json={
+        "name": "validation_error", "message": "The domain acme.io is already registered to another account."}))
+    r = client.post("/api/v1/sending-domains", json={"domain": "acme.io"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "domain_unavailable"
+    assert "already registered" in r.json()["detail"]["message"]
+    assert db.query(SendingDomain).count() == 0
+
+
+def test_resend_tracking_record_is_optional():
+    from app.integrations.email.domains import ResendDomains
+
+    data = _resend_domain()
+    data["records"].append({"record": "Tracking", "name": "links", "type": "CNAME", "value": "links1.resend-dns.com",
+                            "status": "not_started"})
+    recs = ResendDomains._state(data).records
+    assert [r["required"] for r in recs if r["purpose"] == "Tracking"] == [False]
+    assert all(r["required"] for r in recs if r["purpose"] != "Tracking")
 
 
 def test_dns_removed_after_verification_blocks_sending(client, user_a, db, resend, monkeypatch):

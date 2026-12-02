@@ -15,6 +15,10 @@ Evidence gathered locally:
 | Playwright e2e | not run in this audit (needs full stack + Chrome) |
 | Live provider calls (Anthropic, Apollo, Resend, SES, Stripe, IMAP, Brave/Tavily) | **never exercised**; all adapter tests use mocked HTTP |
 
+Re-audit 2026-12-02 (B6/B7, branch `audit/phase0-fixes`): ruff clean; `pytest` 168 passed; Vitest 30 passed;
+`tsc`, ESLint (6 warnings), `next build` pass; pip-audit and npm audit report 0 vulnerabilities. Live harness run
+against the real APIs: every **error path** verified, **no success path** (no credentials available). See section 6.
+
 Bottom line: the codebase is well structured, honest about simulation, and the tenant boundary is applied
 consistently. It is **not production-ready**. There is one data-integrity defect in the email dispatcher that can
 send duplicate cold emails, two server-side request forgery / multi-tenant issues, and no integration has been
@@ -57,7 +61,7 @@ Legend for classification:
 | **Calendar integration / meeting booking** | 4 | Not built. PRD lists a built-in calendar as out of scope; meeting date/link are typed in by hand on the opportunity. |
 | **CRM / pipeline** | 2 | Opportunities, stages, notes, tasks; tenant-checked references. No tests for pipeline routes. No external CRM sync (HubSpot/Salesforce). |
 | **Analytics** | 5 | Measured vs simulated separation is real. **Inflated metric:** an AI-classified `meeting_requested` reply creates an opportunity at stage `meeting_scheduled`, which is counted as a measured "meeting booked". `campaign_table` bounce counts don't exclude simulated events. |
-| **Stripe billing** | 3 (mock-tested) | Checkout, portal, webhook sync written to Stripe's API; only signature rejection + one subscription sync tested with a fake payload. Never run in test mode. |
+| **Stripe billing** | 2 (mock-tested) | Checkout, portal, webhook sync. Now tested (mocked): signature validation, duplicate delivery, upgrade/downgrade/cancel limits, failed payment → `past_due` + invoice history, out-of-order events re-synced from Stripe, usage limits, transient vs auth failures. A test-clock lifecycle harness exists (`app/live/stripe_flow.py`) but has **never run** (no test key). |
 | **Usage metering / plan limits** | 5 | Per-org monthly counters; `check_quota` → `record_usage` is not atomic, so concurrent jobs can overshoot. Trial expiry enforced. No tests for limit enforcement. |
 | **Multi-tenant security** | 5 | Workspace dependency on every route, 404 on foreign ids, tested. Sending identities are bound to workspaces and checked server-side before every send (B3, live verification pending). Tenants still share one provider account and its reputation (see Phase 1 review). |
 | **Auth** | 5 | Argon2id, rotating refresh with reuse detection, rate limits, password reset — tested. No email verification, no 2FA/SSO. `change-password` does not revoke other sessions. System emails raise a 500 if the transport fails. |
@@ -67,8 +71,8 @@ Legend for classification:
 | **AI cost tracking** | 5 | Per-run tokens and cost recorded. **Undercounts:** prompt-cache *writes* (`cache_creation_input_tokens`, billed at 1.25× input) are ignored, and the configured model's price is used even when the server-side fallback served the request. |
 | **AI evaluation** | 5 | 23 small cases, mechanical scoring, never run against the live model. Not evidence of accuracy (STATUS.md says so). |
 | **Prompt-injection defences** | 1 | Delimiting, sanitising, closed schemas, post-hoc evidence checks; tested. |
-| **Production deployment** | 3 | Dockerfiles and DEPLOYMENT.md exist; nothing deployed. API container runs `alembic upgrade head` on every start (races with >1 replica). **No CI pipeline** in the repo. |
-| **Monitoring** | 5 | Sentry + OTel + structured logs, all opt-in. No alerting, no queue-depth or send-failure metrics, no dashboards. |
+| **Production deployment** | 2 | Dockerfiles and DEPLOYMENT.md exist; nothing deployed. API container runs `alembic upgrade head` on every start (races with >1 replica). CI and a CI-gated deploy workflow now exist (B7) but have **not yet run on GitHub**. |
+| **Monitoring** | 2 | Sentry (API + Celery + Crons), OTel (API, worker, DB, outbound provider calls), worker heartbeat endpoint, and deduplicated threshold alerts (provider failures, task/job failures, queue backlog, stuck sends, bounce/complaint rates, AI spend/failures, DB health). Tested with mocks; **not observed deployed**. No dashboards. |
 
 ### 1.2 Security findings
 
@@ -124,11 +128,13 @@ The README does not mention calendar booking or a platform admin dashboard, so i
 ## 3. Missing functionality (prioritised)
 
 1. ~~Per-tenant sending-domain verification~~ — built (B3); live provider verification and a cross-tenant send test still outstanding.
-2. Live-provider verification of Apollo, Resend/SES, Stripe, IMAP, Anthropic (sandbox runs, recorded).
-3. CI pipeline (lint, type check, backend tests with Postgres/Redis services, frontend tests, build).
+2. Live-provider verification of Apollo, Resend/SES, Stripe, IMAP, Anthropic (sandbox runs, recorded). Harness
+   built (B6); needs credentials.
+3. ~~CI pipeline~~ — built (B7); first GitHub run outstanding.
 4. Bounce/complaint-rate circuit breaker that pauses campaigns automatically.
 5. Platform operator admin view (tenants, usage, failed jobs, stuck messages, agent spend).
-6. Alerting on send failures, queue depth, job failure rate, webhook signature failures.
+6. ~~Alerting on send failures, queue depth, job failure rate~~ — built (B7). Webhook signature-failure alerting
+   is still missing (failures are logged and return 4xx, but not counted).
 7. Sweeper for replies left unclassified.
 8. Independent email verification (MX + verifier API) before first send.
 9. Account / organisation deletion (data-subject erasure for the account holder).
@@ -145,8 +151,8 @@ The README does not mention calendar booking or a platform admin dashboard, so i
 | B3 | Unverified, cross-tenant sender identities on a shared sending account (S2). **Implemented and mock-tested; stays open until live domain verification and cross-tenant send tests pass (Phase 1 progress).** |
 | B4 | SES webhook accepts any SNS topic (S3). |
 | B5 | IMAP first poll ingests and AI-classifies the whole mailbox. |
-| B6 | No integration has been exercised against a live provider; no live-model eval run. |
-| B7 | No CI; no alerting. |
+| B6 | No integration has been exercised against a live provider; no live-model eval run. **Harness built and error paths verified live; stays open until every provider's success path passes with real credentials (section 6).** |
+| B7 | No CI; no alerting. **Implemented and verified locally; stays open until CI has run green on GitHub and an alert has been delivered from a deployed environment (section 6).** |
 
 ## 5. Phased remediation plan
 
@@ -241,3 +247,68 @@ run migrations as a release step instead of on container start; separate beat pr
 **Phase 4 — product gaps**
 Platform admin view, email verification at signup, account deletion, independent email verification, calendar
 integration, CRM sync.
+
+---
+
+## 6. B6 / B7 progress (2026-12-02)
+
+Status is kept in four separate columns. **Live tested** means a real request to the real provider succeeded;
+error-path-only runs don't count. **Production verified** means observed in the production deployment.
+
+### B6 — live integration testing
+
+| Item | Implemented | Automated tests | Live tested | Production verified |
+|---|---|---|---|---|
+| Live harness (`python -m app.live`, evidence in `docs/live-results/`, secrets redacted, `--spend` gate, test-mode-only Stripe, no unsolicited email) | Yes | Pass (`test_live_harness.py`, dev sink) | n/a | n/a |
+| Anthropic | Yes | Pass | **No** (401 + timeout mapping verified live) | No |
+| Apollo | Yes | Pass | **No** (401 + timeout verified live) | No |
+| Resend (send, webhooks, domains) | Yes | Pass | **No** (401 → `auth`, timeout verified live) | No |
+| SES (send, SNS, domains, IAM policy) | Yes | Pass | **No** (invalid credentials → `auth`, timeout verified live) | No |
+| Stripe (checkout, lifecycle, webhooks) | Yes | Pass | **No** (401 verified live) | No |
+| Search (Brave/Tavily) | Yes | Pass | **No** (Brave invalid key verified live) | No |
+| Rate limits, retries, outages | Yes | Pass (`test_provider_failure_modes.py`, 27 tests) | Not provoked by design | No |
+| B3 domain checklist incl. cross-tenant send | Yes (harness) | Pass (dev sink) | **No** | No |
+
+Defect found by the live run and fixed: Brave answers an invalid key with **422** `SUBSCRIPTION_TOKEN_INVALID`
+(`meta.component: authentication`), which our status-code mapping called a bad request, so a revoked platform key
+would never have paged anyone. Now classified as `auth`; verified against the real API and pinned by a test.
+
+Changes in this pass: Resend errors are classified by error `name`, not status (Resend uses 403 for both a bad key
+and "domain already registered"), so a duplicate domain returns 409 `domain_unavailable` and a platform key problem
+returns a neutral `provider_misconfigured` to the customer; SES auth errors and account-level sending pauses are
+distinguished; Apollo retries 502/503/504 as well as 429 and caps `retry-after` at 30 s; Stripe calls retry network
+errors, use an idempotency key for customer creation, accept the 2025+ invoice payload shape and re-fetch the
+subscription on `subscription.*` events (Stripe doesn't guarantee order).
+
+### B7 — CI/CD and monitoring
+
+| Item | Implemented | Automated tests / local run | Run for real | Production verified |
+|---|---|---|---|---|
+| CI: backend lint + tests (Postgres/Redis services) | Yes | Commands pass locally | **Not run on GitHub** | n/a |
+| CI: migration validation (single head, models = migrations, down/up) | Yes | Pass (`test_migrations.py`) | Not run on GitHub | n/a |
+| CI: frontend typecheck, lint, unit, build | Yes | Pass locally | Not run on GitHub | n/a |
+| CI: Docker builds + production config guard | Yes | Guard verified locally | Not run on GitHub | n/a |
+| CI: pip-audit, npm audit | Yes | Pass locally (0 vulnerabilities) | Not run on GitHub | n/a |
+| CI: gitleaks | Yes | **Not run** (local binary download was not permitted) | Not run on GitHub | n/a |
+| Deploy gate (`ci-gate` branch protection, Railway Wait for CI, Vercel deploy after CI) | Yes | n/a | Not run; needs secrets + settings | No |
+| Sentry (API, Celery, Crons, header scrubbing) | Yes | Pass (scrubbing) | No DSN | No |
+| OpenTelemetry (API, Celery, DB, httpx, botocore) | Yes | Pass (DB spans) | No collector | No |
+| Alerts (provider, task, queue, jobs, stuck sends, bounce/complaint, AI, DB) | Yes | Pass (`test_billing_and_monitoring.py`, `test_observability.py`) | No webhook configured | No |
+| Health checks (`/healthz`, `/readyz` + pool stats, `/healthz/worker`) | Yes | Pass | Local only | No |
+
+Defect found and fixed: the OpenTelemetry SQLAlchemy instrumentor declares support only up to SQLAlchemy < 2.1;
+with 2.1.9 installed it logged a warning and instrumented nothing, so **database spans were silently missing**.
+Now instrumented with the dependency check skipped (plus `greenlet`, which SQLAlchemy 2.1 no longer installs and
+the instrumentor needs), and a test asserts DB spans are emitted.
+
+### What closes B6 and B7
+
+1. Test credentials for each provider in `backend/.env` (Anthropic, Apollo, Resend full-access, AWS role with
+   `deploy/aws/ses-iam-policy.json` only, Stripe `sk_test_` + two prices, Brave or Tavily), then
+   `python -m app.live --spend` with every success-path check `passed`.
+2. The B3 domain checklist (STATUS.md) for the chosen email provider, including cross-tenant and bounce/complaint.
+3. `python -m app.live stripe` (lifecycle) plus one hosted Checkout in a browser.
+4. Push the branch; every CI job green on GitHub, including gitleaks.
+5. Branch protection on `ci-gate`, Railway Wait for CI, Vercel secrets; one alert delivered from staging.
+6. Still not covered by any automated check: Playwright e2e in CI, IMAP live, live-model evals, load testing.
+
