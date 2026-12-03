@@ -287,7 +287,7 @@ subscription on `subscription.*` events (Stripe doesn't guarantee order).
 | CI: backend lint + tests (Postgres/Redis services) | Yes | Commands pass locally | **Not run on GitHub** | n/a |
 | CI: migration validation (single head, models = migrations, down/up) | Yes | Pass (`test_migrations.py`) | Not run on GitHub | n/a |
 | CI: frontend typecheck, lint, unit, build | Yes | Pass locally | Not run on GitHub | n/a |
-| CI: Docker builds + production config guard | Yes | Guard verified locally | Not run on GitHub | n/a |
+| CI: Docker builds + production config guard | Yes | Both images build locally; production image refuses to boot without SECRET_KEY | Not run on GitHub | n/a |
 | CI: pip-audit, npm audit | Yes | Pass locally (0 vulnerabilities) | Not run on GitHub | n/a |
 | CI: gitleaks | Yes | **Not run** (local binary download was not permitted) | Not run on GitHub | n/a |
 | Deploy gate (`ci-gate` branch protection, Railway Wait for CI, Vercel deploy after CI) | Yes | n/a | Not run; needs secrets + settings | No |

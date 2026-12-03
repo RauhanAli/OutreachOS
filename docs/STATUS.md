@@ -133,7 +133,7 @@ them pass. `.github/workflows/deploy.yml` deploys only after CI succeeds on `mai
 | Backend tests | Yes | Pass (165 + 3 migration tests) | No |
 | Migrations (single head, models match, down/up round trip, `upgrade head`, SQL render) | Yes | Pass | No |
 | Frontend typecheck, lint, unit, build | Yes | Pass | No |
-| Docker images + production guard | Yes | Guard verified; image build see AUDIT.md | No |
+| Docker images + production guard | Yes | Both images build locally; the production image refuses to boot without SECRET_KEY | No |
 | pip-audit, npm audit | Yes | Pass (0 vulnerabilities) | No |
 | gitleaks secret scan | Yes | **Not run locally** | No |
 | Deploy gate (Vercel via CLI after CI; Railway "Wait for CI") | Yes | Not run; needs secrets and Railway setting | No |
